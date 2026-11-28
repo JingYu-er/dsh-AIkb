@@ -11,6 +11,7 @@ import type { NoteVectors } from '../application/notes-layer.js';
 import type { QueryReport, VectorStore } from '../application/kb-query.js';
 import { GLOSSARY_PATH, expansionEntries, parseGlossary } from '../application/glossary-store.js';
 import { SYNONYMS_PATH, parseProfile } from '../application/vault-profile.js';
+import { venvFallbackInterpreter } from '../adapters/pdf/python-env.js';
 import { isExpandablePair } from '../domain/glossary.js';
 import type { GlossaryEntry } from '../domain/glossary.js';
 import type { SchemaNode } from './definition.js';
@@ -29,9 +30,9 @@ export interface KbQueryArgs {
   readonly rerankBlend?: number;
   /** Extra phrasings of the same question; each is searched on its own and the lists are fused by rank. */
   readonly queries?: readonly string[];
-  /** Also search the vault's markdown notes at query time and merge them in as kind: 'note'. Off by default. */
+  /** Also search the vault's markdown notes and merge them in as kind: 'note'. On by default. */
   readonly notesLayer?: boolean;
-  /** How many note hits the notes layer contributes (default 5). */
+  /** How many note hits the notes layer contributes (default 3). */
   readonly notesLimit?: number;
   /** Weight note titles 3x and headings 2x, body 1x (default true). */
   readonly notesWeight?: boolean;
@@ -89,6 +90,8 @@ export interface KbQueryDeps {
   readonly prepareRerank?: () => Promise<RerankEnvReport>;
   /** Rerank every query without the caller asking. Off by default: it costs ~1-3 s per query. */
   readonly rerankDefault?: boolean;
+  /** Search markdown notes on every query unless the caller opts out. Default true. */
+  readonly notesLayerDefault?: boolean;
 }
 
 const LINE_FEED = String.fromCharCode(10);
@@ -283,7 +286,7 @@ export function createKbQueryTool(deps: KbQueryDeps) {
   return defineTool<KbQueryArgs, QueryReport>({
     name: 'kb_query',
     description:
-      'Search the compiled index (BM25 over page-scoped chunks, fused with local multilingual-e5 embeddings when kb_embed has built them) and return snippets with exact citations: vault-relative path, page and section. Read-only. The caller composes the answer; this tool never fabricates page numbers.',
+      'Search the compiled index (BM25 over page-scoped chunks, fused with local multilingual-e5 embeddings when kb_embed has built them) plus the vault markdown notes, and return snippets with exact citations: vault-relative path, page and section. Read-only. The caller composes the answer; this tool never fabricates page numbers. Maintenance: when searched.vectors is 0 or far below searched.chunks, call kb_embed once and retry instead of answering from BM25 alone; when a needed book is missing from the catalog, add it to sources/ and run kb_inventory + kb_ingest.',
     parameters: {
       query: { type: 'string', required: true, description: 'Natural-language question or keywords (Chinese or English).' },
       topK: { type: 'integer', description: 'Maximum number of snippets (default 8).' },
@@ -309,11 +312,11 @@ export function createKbQueryTool(deps: KbQueryDeps) {
       },
       notesLayer: {
         type: 'boolean',
-        description: "Also search the vault's markdown notes (frontmatter stripped, one chunk per heading) with BM25 and merge the matches into the hit list as kind: 'note'. Books keep their own ranking; notes interleave by normalised score. Off by default: the compiled PDF/EPUB index is unchanged.",
+        description: "Also search the vault's markdown notes (frontmatter stripped, one chunk per heading) with BM25 and merge the matches into the hit list as kind: 'note'. On by default; the compiled PDF/EPUB index is unchanged and books keep their own ranking. Set false to search books only.",
       },
       notesLimit: {
         type: 'integer',
-        description: 'How many note hits the notes layer contributes (default 5). Only used when notesLayer is true.',
+        description: 'How many note hits the notes layer contributes (default 3). Only used when notesLayer is on.',
       },
       notesWeight: {
         type: 'boolean',
@@ -373,7 +376,8 @@ export function createKbQueryTool(deps: KbQueryDeps) {
           notesRerank?: (documents: readonly string[]) => Promise<readonly number[] | undefined>;
           notesRerankBlend?: number;
         } = {};
-        if (args.notesLayer === true) {
+        const useNotes = args.notesLayer ?? deps.notesLayerDefault !== false;
+        if (useNotes) {
           if (args.notesWeight !== undefined) noteWindow.notesWeight = args.notesWeight;
           if (args.notesHubPenalty !== undefined) noteWindow.notesHubPenalty = args.notesHubPenalty;
           if (args.notesRerankBlend !== undefined) noteWindow.notesRerankBlend = args.notesRerankBlend;
@@ -388,6 +392,9 @@ export function createKbQueryTool(deps: KbQueryDeps) {
                 pythonPath: noteEnv.pythonPath,
                 modelDir: noteEnv.modelDir,
                 workspaceRoot,
+                ...(venvFallbackInterpreter(noteEnv.pythonPath) === undefined
+                  ? {}
+                  : { fallback: venvFallbackInterpreter(noteEnv.pythonPath) }),
               });
               if (notesVectors !== undefined) {
                 noteWindow.notesVectors = notesVectors;
@@ -420,8 +427,7 @@ export function createKbQueryTool(deps: KbQueryDeps) {
           ...(rerank === undefined ? {} : { rerank }),
           ...(args.rerankBlend === undefined ? {} : { rerankBlend: args.rerankBlend }),
           ...(extraQueries.length === 0 ? {} : { queries: extraQueries }),
-          ...(args.notesLayer === undefined ? {} : { notesLayer: args.notesLayer }),
-          ...(args.notesLimit === undefined ? {} : { notesLimit: args.notesLimit }),
+          ...(useNotes ? { notesLayer: true, notesLimit: args.notesLimit ?? 3 } : { notesLayer: false }),
           ...noteWindow,
         };
         // Reranking supersedes the vector tail slots: the cross-encoder compares the query with each

@@ -76,11 +76,11 @@ export interface QueryOptions {
   readonly rerankBlend?: number;
   /**
    * Also search the vault's markdown notes at query time and merge the best matches into the
-   * result list (kind: 'note'). Off by default: callers that only want book pages keep the
-   * old shape and latency.
+   * result list (kind: 'note'). The tool turns it on by default; callers that only want book
+   * pages pass false.
    */
   readonly notesLayer?: boolean;
-  /** How many note hits the notes layer contributes (default 5). */
+  /** How many note hits the notes layer contributes (default 3). */
   readonly notesLimit?: number;
   /** Weight note titles 3x and headings 2x (default true). */
   readonly notesWeight?: boolean;
@@ -895,7 +895,7 @@ export async function runQuery(fs: QueryFs, queryText: string, topK = 8, options
   // answer, and appending would bury it below every book page at topK<=5.
   let hits: QueryHit[] = bookHits;
   if (options.notesLayer === true) {
-    const notes = await searchNotes(fs, queryText, options.notesLimit ?? 5, {
+    const notes = await searchNotes(fs, queryText, options.notesLimit ?? 3, {
       ...(options.notesWeight === undefined ? {} : { fieldWeight: options.notesWeight }),
       ...(options.notesHubPenalty === undefined ? {} : { hubPenalty: options.notesHubPenalty }),
       ...(options.notesVectors === undefined ? {} : { vectors: options.notesVectors }),

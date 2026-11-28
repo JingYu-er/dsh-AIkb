@@ -128,6 +128,7 @@ Configure the machine-specific parts in the profile's `cordis.patch.yml`
     embedModelDir: D:/path/to/e5-small    # default <workspaceRoot>/.kb/models/multilingual-e5-small
     embedModelUrl: https://hf-mirror.com/Xenova/multilingual-e5-small/resolve/main
     glossaryExpansion: true               # widen Chinese queries with harvested pairs (default on)
+    notesLayer: true                      # also search vault notes on every query (default on)
     rerankEnabled: false                  # cross-encoder rerank every query (default off)
     rerankModelDir: D:/path/to/bge-reranker-base   # default <workspaceRoot>/.kb/models/bge-reranker-base
     rerankModelUrl: https://hf-mirror.com/Xenova/bge-reranker-base/resolve/main

@@ -34,6 +34,10 @@ export interface DoctorCounts {
   readonly sourceBytes: number;
   readonly images: number;
   readonly attachments: number;
+  /** ISO timestamp of the most recently modified markdown note; empty when the vault has none. */
+  readonly latestNoteAt: string;
+  /** Vault-relative path of that note. */
+  readonly latestNotePath: string;
 }
 
 export interface DoctorError {
@@ -120,7 +124,7 @@ function isAbsolutePath(value: string): boolean {
   return value.length > 2 && value[1] === ':' && (value[2] === '/' || value[2] === BACKSLASH);
 }
 
-const EMPTY_COUNTS: DoctorCounts = { markdown: 0, sources: 0, sourceBytes: 0, images: 0, attachments: 0 };
+const EMPTY_COUNTS: DoctorCounts = { markdown: 0, sources: 0, sourceBytes: 0, images: 0, attachments: 0, latestNoteAt: '', latestNotePath: '' };
 
 /** A broken environment is a report, never an exception across the tool boundary. */
 export function failedDoctorReport(root: string, error: unknown): DoctorReport {
@@ -165,12 +169,20 @@ export async function runDoctor(vaultFs: DoctorVaultFs, options: DoctorOptions):
   let sourceBytes = 0;
   let images = 0;
   let attachments = 0;
+  let latestNoteAt = '';
+  let latestNotePath = '';
   const byExtension: Record<string, number> = {};
 
   for (const file of files) {
     const ext = extensionOf(file.relPath);
     if (ext !== '') byExtension[ext] = (byExtension[ext] ?? 0) + 1;
-    if (ext === 'md') markdown += 1;
+    if (ext === 'md') {
+      markdown += 1;
+      if (file.modifiedAt > latestNoteAt) {
+        latestNoteAt = file.modifiedAt;
+        latestNotePath = file.relPath;
+      }
+    }
     if (SOURCE_EXTENSIONS.has(ext)) {
       sources += 1;
       sourceBytes += file.bytes;
@@ -179,7 +191,11 @@ export async function runDoctor(vaultFs: DoctorVaultFs, options: DoctorOptions):
     if (file.relPath.startsWith('attachments/')) attachments += 1;
   }
 
-  checks.push({ id: 'vault.notes', status: markdown > 0 ? 'pass' : 'fail', detail: markdown + ' markdown notes' });
+  checks.push({
+    id: 'vault.notes',
+    status: markdown > 0 ? 'pass' : 'fail',
+    detail: markdown + ' markdown notes' + (latestNoteAt === '' ? '' : ', latest edit ' + latestNoteAt + ' (' + latestNotePath + ')'),
+  });
   checks.push({
     id: 'vault.sources',
     status: sources > 0 ? 'pass' : 'warn',
@@ -320,7 +336,7 @@ export async function runDoctor(vaultFs: DoctorVaultFs, options: DoctorOptions):
     vaultName: baseName(root),
     schema: { path: schema.path, exists: schema.exists, bytes: schema.bytes, updatedAt: schema.updatedAt },
     checks,
-    counts: { markdown, sources, sourceBytes, images, attachments },
+    counts: { markdown, sources, sourceBytes, images, attachments, latestNoteAt, latestNotePath },
     byExtension,
     layout: { inbox, wiki, git },
     booksManifest: { path: manifestPath, present: manifestPresent, entries: manifestEntries },

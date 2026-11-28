@@ -84,6 +84,8 @@ export interface KbPluginConfig {
    * 279 MB model on first use. A single kb_query call can still pass rerank:true.
    */
   readonly rerankEnabled?: boolean;
+  /** Search markdown notes alongside books on every query. On unless explicitly false. */
+  readonly notesLayer?: boolean;
   /** Directory holding the reranker files. Default <workspaceRoot>/.kb/models/bge-reranker-base. */
   readonly rerankModelDir?: string;
   /** Base URL the reranker files are fetched from on first use. Default: hf-mirror. */
@@ -209,6 +211,7 @@ export function apply(ctx: PluginContext, config: KbPluginConfig = {}): void {
     ...(config.embedEnabled !== undefined ? { embedEnabled: config.embedEnabled } : {}),
     ...(config.embedOnIngest !== undefined ? { embedOnIngest: config.embedOnIngest } : {}),
     ...(config.rerankEnabled !== undefined ? { rerankEnabled: config.rerankEnabled } : {}),
+    ...(config.notesLayer !== undefined ? { notesLayer: config.notesLayer } : {}),
     ...(config.promoteDir !== undefined ? { promoteDir: config.promoteDir } : {}),
   };
   let cachedConfig = loadConfig(configOverrides);
@@ -360,6 +363,7 @@ export function apply(ctx: PluginContext, config: KbPluginConfig = {}): void {
         ...(embedEnabled ? { prepareEmbedding: () => embeddingEnv() } : {}),
         prepareRerank: () => rerankEnv(),
         rerankDefault: rerankEnabled,
+        notesLayerDefault: config.notesLayer !== false,
       }),
     );
     registerTool(

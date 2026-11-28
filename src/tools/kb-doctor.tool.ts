@@ -44,6 +44,8 @@ const OUTPUT_SCHEMA: SchemaNode = {
         sourceBytes: { type: 'integer', required: true },
         images: { type: 'integer', required: true },
         attachments: { type: 'integer', required: true },
+        latestNoteAt: { type: 'string', required: true },
+        latestNotePath: { type: 'string', required: true },
       },
     },
     layout: {
@@ -184,7 +186,8 @@ function renderReport(report: DoctorReport): string {
   lines.push(
     'notes: ' + report.counts.markdown +
     ' | sources: ' + report.counts.sources + ' (' + Math.round(report.counts.sourceBytes / 1048576) + ' MiB)' +
-    ' | images: ' + report.counts.images,
+    ' | images: ' + report.counts.images +
+    (report.counts.latestNoteAt === '' ? '' : ' | latest note: ' + report.counts.latestNoteAt),
   );
   lines.push('writes: ' + (report.writesEnabled ? 'enabled (inbox/, .wiki/)' : 'read-only'));
   if (report.config !== undefined) {

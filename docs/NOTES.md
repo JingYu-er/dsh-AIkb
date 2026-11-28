@@ -165,7 +165,7 @@ and per-book caps let two chunks of the same note fill top slots (e.g.
 and restored the index from `.wiki/index.bak-before-notes`; the 8/11 result is
 what the old index would have given.
 
-**Approach 2 — query-time note layer (kept, off by default).**
+**Approach 2 — query-time note layer (kept; on by default since 0.2.0).**
 `src/application/notes-layer.ts` chunks every vault `.md` (skipping dot dirs,
 `node_modules`, `inbox/`, `templates`) by heading into ~600-character pieces,
 scores them with the existing BM25 (`src/domain/bm25.ts`, k1 1.5 / b 0.75),
@@ -195,8 +195,8 @@ from the top-K (note hits occupy slots near the front):
 | zh2 BM25 | page@5 9/12, MRR 0.57 | page@5 7/12, MRR 0.54 |
 | zh2 rerank | page@5 8/12, MRR 0.60 | page@5 7/12, MRR 0.60 |
 
-**Decision.** Keep approach 2 only; `notesLayer` stays **off by default** and
-`notesLimit` defaults to **5**. Ingesting notes trades ~1 book page hit and
+**Decision (initial).** Keep approach 2 only; `notesLayer` stayed **off by default** and
+`notesLimit` defaulted to **5**. Ingesting notes trades ~1 book page hit and
 0.02–0.09 MRR permanently, and finds fewer notes than the layer (8 vs 9 of 11).
 The layer costs nothing when off, finds 9/11 when a caller asks for notes, and
 its `kind` field lets a caller keep book and note hits apart. Turning it on is
@@ -204,6 +204,17 @@ a deliberate trade: note recall at the cost of book page@5 (zh 11→6, rerank
 15→9), because normalised note scores place strong note matches near the front.
 Both at once is not worth it — approach 1 is reverted, and with it the note
 corpus no longer competes inside the book index.
+
+**Revision (0.2.0, user decision).** For a private vault the notes are the
+first-class corpus, so `notesLayer` now defaults to **on** (settings toggle
+"同时检索笔记", `notesLayer` in the config file) and `notesLimit` to **3**. The
+trade-off table above still applies — notes can displace book pages — so a
+caller that only wants book citations passes `notesLayer: false`; the CLI and
+settings switch both accept it. On the 494-note MyObsidian vault a query went
+from 28 ms (books only) to 94–105 ms (books + notes), and editing a note takes
+effect on the next query: the cache key is the whole list of note
+`path + size + mtime`, so a checkout that preserves mtimes cannot serve stale
+cache either.
 
 **Reproduce.**
 ```sh

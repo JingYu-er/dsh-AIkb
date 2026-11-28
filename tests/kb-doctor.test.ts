@@ -34,6 +34,8 @@ test('kb_doctor reports counts, layout and a present inventory', async () => {
     assert.equal(report.counts.sources, 1);
     assert.equal(report.counts.images, 1);
     assert.equal(report.counts.attachments, 1);
+    assert.equal(report.counts.latestNotePath, 'note.md');
+    assert.match(report.counts.latestNoteAt, /^\d{4}-\d{2}-\d{2}T/);
     assert.equal(report.layout.inbox, true);
     assert.equal(report.booksManifest.present, true);
     assert.equal(report.booksManifest.entries, 2);

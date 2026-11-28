@@ -97,6 +97,7 @@ window.__ModuleLoader__.load({
           embedEnabled: !!body.config.embedEnabled,
           embedOnIngest: !!body.config.embedOnIngest,
           rerankEnabled: !!body.config.rerankEnabled,
+          notesLayer: body.config.notesLayer !== false,
           ocrWorkers: Number(body.config.ocrWorkers) || 4,
         });
       };
@@ -180,6 +181,7 @@ window.__ModuleLoader__.load({
             embedEnabled: d.embedEnabled,
             embedOnIngest: d.embedOnIngest,
             rerankEnabled: d.rerankEnabled,
+            notesLayer: d.notesLayer,
             ocrWorkers: d.ocrWorkers,
           },
           expectRevision: rev,
@@ -362,6 +364,7 @@ window.__ModuleLoader__.load({
         toggle('embedEnabled', '向量检索'),
         toggle('embedOnIngest', '入库时顺带建向量'),
         toggle('rerankEnabled', '交叉编码重排'),
+        toggle('notesLayer', '同时检索笔记'),
         React.createElement('label', { style: ROW },
           React.createElement('span', { style: LABEL }, 'OCR 并发'),
           React.createElement('input', {

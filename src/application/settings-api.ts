@@ -131,7 +131,7 @@ const PATCH_STRINGS = [
   'pythonMirror',
 ] as const;
 
-const PATCH_BOOLEANS = ['allowWrites', 'ocrEnabled', 'embedEnabled', 'embedOnIngest', 'rerankEnabled'] as const;
+const PATCH_BOOLEANS = ['allowWrites', 'ocrEnabled', 'embedEnabled', 'embedOnIngest', 'rerankEnabled', 'notesLayer'] as const;
 
 /**
  * Copy only the documented settings fields, exactly like scripts/kb-ui.mjs.

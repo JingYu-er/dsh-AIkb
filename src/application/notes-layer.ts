@@ -297,9 +297,10 @@ async function buildNoteIndex(fs: NoteFs, fieldWeight: boolean): Promise<NoteInd
   if (fs.listFiles === undefined) return undefined;
   const files = (await fs.listFiles()).filter((file) => isNotePath(file.relPath));
   files.sort((left, right) => left.relPath < right.relPath ? -1 : left.relPath > right.relPath ? 1 : 0);
-  let newest = '';
-  for (const file of files) if (file.modifiedAt > newest) newest = file.modifiedAt;
-  const key = files.length + ':' + newest + ':' + (fieldWeight ? 'field' : 'legacy');
+  // Key on every file's path/size/mtime, not just the newest mtime: a checkout or rsync -t
+  // can replace a note while keeping an older timestamp, and the stale index would win.
+  const key = files.map((file) => file.relPath + '\u0000' + file.bytes + '\u0000' + file.modifiedAt).join('\u0001')
+    + '\u0002' + (fieldWeight ? 'field' : 'legacy');
   const cached = NOTE_CACHE.get(fs.root + '|' + (fieldWeight ? 'field' : 'legacy'));
   if (cached !== undefined && cached.key === key) return cached;
 

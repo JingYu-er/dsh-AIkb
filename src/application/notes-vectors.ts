@@ -4,6 +4,7 @@ import * as nodePath from 'node:path';
 import { embedChunkFiles } from '../adapters/embeddings/embedding.js';
 import { noteChunksOf, noteDocText } from './notes-layer.js';
 import type { NoteFs, NoteVectors } from './notes-layer.js';
+import type { InterpreterFallback } from '../adapters/pdf/python-env.js';
 
 /** Cache location: one meta file plus the raw float32 matrix, next to the book vectors. */
 export const NOTES_VECTORS_META = '.wiki/index/notes-vectors.json';
@@ -15,6 +16,8 @@ export interface NoteVectorEnv {
   readonly modelDir: string;
   /** Directory that owns temp/ (the plugin workspace, not the vault). */
   readonly workspaceRoot: string;
+  /** Base interpreter retried when the venv one is denied writing the staging directory. */
+  readonly fallback?: InterpreterFallback;
   readonly threads?: number;
 }
 
@@ -90,6 +93,7 @@ export async function ensureNoteVectors(fs: NoteFs, env: NoteVectorEnv): Promise
     workspaceRoot: workspace,
     modelDir: env.modelDir,
     ...(env.threads === undefined ? {} : { threads: env.threads }),
+    ...(env.fallback === undefined ? {} : { fallback: env.fallback }),
     jobs: [{ chunksPath, outPath, metaPath }],
   }).catch(() => []);
   const report = reports[0];

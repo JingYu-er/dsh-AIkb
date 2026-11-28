@@ -43,6 +43,8 @@ export interface KbConfig {
   embedEnabled: boolean;
   embedOnIngest: boolean;
   rerankEnabled: boolean;
+  /** Search vault markdown notes alongside book pages (default on). */
+  notesLayer: boolean;
   allowWrites: boolean;
   /** Vault-relative folder kb_promote writes into; empty disables promotion. */
   promoteDir: string;
@@ -62,6 +64,7 @@ export interface KbConfigOverrides {
   embedEnabled?: boolean;
   embedOnIngest?: boolean;
   rerankEnabled?: boolean;
+  notesLayer?: boolean;
   promoteDir?: string;
 }
 
@@ -98,6 +101,7 @@ const DEFAULTS: Omit<KbConfig, 'vaults' | 'activeVault' | 'packDir' | 'toolchain
   embedEnabled: true,
   embedOnIngest: true,
   rerankEnabled: false,
+  notesLayer: true,
   allowWrites: false,
   promoteDir: '',
 };
@@ -210,6 +214,7 @@ export function loadConfig(overrides: KbConfigOverrides = {}, cwd: string = proc
     embedEnabled: asBool(base.embedEnabled, asBool(overrides.embedEnabled, DEFAULTS.embedEnabled)),
     embedOnIngest: asBool(base.embedOnIngest, asBool(overrides.embedOnIngest, DEFAULTS.embedOnIngest)),
     rerankEnabled: asBool(base.rerankEnabled, asBool(overrides.rerankEnabled, DEFAULTS.rerankEnabled)),
+    notesLayer: asBool(base.notesLayer, asBool(overrides.notesLayer, DEFAULTS.notesLayer)),
     allowWrites: asBool(base.allowWrites, asBool(overrides.allowWrites, DEFAULTS.allowWrites)),
     promoteDir: asString(base.promoteDir) || asString(overrides.promoteDir) || DEFAULTS.promoteDir,
   };

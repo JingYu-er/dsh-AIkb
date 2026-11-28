@@ -79,6 +79,7 @@ test('an empty install loads defaults and reports the three first-run answers as
       assert.equal(loaded.config.embedEnabled, true);
       assert.equal(loaded.config.embedOnIngest, true);
       assert.equal(loaded.config.rerankEnabled, false);
+      assert.equal(loaded.config.notesLayer, true);
       assert.equal(loaded.config.allowWrites, false);
       assert.deepEqual(loaded.missing, ['vaults', 'packDir']);
       assert.equal(loaded.configComplete, false);
@@ -311,6 +312,7 @@ test('validateConfig rejects empty and relative answers without touching disk', 
       embedEnabled: true,
       embedOnIngest: true,
       rerankEnabled: false,
+      notesLayer: true,
       allowWrites: false,
       promoteDir: '',
     };
