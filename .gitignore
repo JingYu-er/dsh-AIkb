@@ -26,3 +26,4 @@ __pycache__/
 
 # 会话交接记录（不进仓库）
 docs/HANDOFF.md
+docs/archive/HANDOFF-*.md

@@ -14,7 +14,7 @@ auditor — never the engineer who reads the textbook for you.
 ## Status
 
 The read path, the compile loop and the global layer (map, facts, memory) are
-implemented and tested (387 unit tests):
+implemented and tested (395 unit tests):
 
 | Tool | Purpose |
 | --- | --- |
@@ -24,7 +24,7 @@ implemented and tested (387 unit tests):
 | `kb_map` | Deterministic L1 map of the vault: documents, sections, pages and the entities they mention, with family aliases so a variant list is still found by its base name. `build` rewrites `.wiki/index/map.json` incrementally; reading never rebuilds. |
 | `kb_facts` | Comparable facts cached per (entity, field), each backed by a verbatim quote re-verified on write. `plan` → `write` → `table`; two entities differing is the point, one entity contradicting itself is a conflict. |
 | `kb_memory` | Per-vault long-term memory of conclusions, gaps, preferences and tensions, with evidence checks, decay, a hot set for injection and a `disputes` view that never adjudicates. |
-| `kb_query` | BM25 retrieval with path / page / section provenance (CJK bigrams, domain glossary, device-name scoping, coverage weighting, chapter weighting, edition-family cap). Exact identifiers (standard numbers, register names, pin names, section numbers) boost the page that literally carries them. Returns optional page windows and section context; hybrid vectors fill the tail slots. |
+| `kb_query` | Hybrid BM25 + e5 retrieval with path / page / section provenance (CJK bigrams, domain glossary, device-name scoping, coverage weighting, chapter weighting, edition-family cap). Exact identifiers (standard numbers, register names, pin names, section numbers) boost the page that literally carries them. Returns optional page windows and section context; the vault note layer is searched by default, and `library` separates stored vectors (`embeddedChunks`) from vectors used by this query (`vectorUsed`). |
 | `kb_embed` | Local e5-small vectors over the chunk index, incremental per book. `kb_ingest` runs it for the books it just wrote (`embedOnIngest: false` opts out). |
 | `kb_lint` | Read-only note hygiene: broken wikilinks, duplicate titles, orphan concept pages, missing frontmatter/type. |
 | `kb_compile` | Compile inbox drafts: resolve title/type, lift `sources:` and wikilinks, normalise H1 and blank lines; writes `inbox/_compiled/`, idempotent via `compiledHash`. |
@@ -397,7 +397,8 @@ bounded contexts and the generalization contract,
 [docs/NOTES.md](docs/NOTES.md) for the development log — what was tried, what it
 measured, and why it was kept, changed or reverted — and
 [docs/development-notes.md](docs/development-notes.md) for the failure log:
-symptom, root cause, fix and the regression guard that keeps it from coming back.
+symptom, root cause, fix and the regression guard that keeps it from coming back, and
+[docs/reading-guide.md](docs/reading-guide.md) for the current counts.
 
 Hard boundaries, enforced in code rather than in prompts:
 
