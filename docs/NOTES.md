@@ -8,6 +8,10 @@ Conventions: newest first. Each entry says what changed, the measured numbers,
 the decision, and how to reproduce. Benchmarks come from `bench/run.mjs`
 (BM25 unless a flag says otherwise); `page@5` is a hit within ±2 pages.
 
+Failure post-mortems live in [development-notes.md](development-notes.md):
+symptom → root cause → fix → regression guard. Add an entry there whenever a bug
+is fixed; this file stays about design decisions and measurements.
+
 ---
 
 ## 2026-11-16 — contradiction review queues (`kb_review`)

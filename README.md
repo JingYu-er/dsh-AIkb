@@ -395,7 +395,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the DDD layering, the
 bounded contexts and the generalization contract,
 [docs/TOOLS.md](docs/TOOLS.md) for the tool contracts and error codes, and
 [docs/NOTES.md](docs/NOTES.md) for the development log — what was tried, what it
-measured, and why it was kept, changed or reverted.
+measured, and why it was kept, changed or reverted — and
+[docs/development-notes.md](docs/development-notes.md) for the failure log:
+symptom, root cause, fix and the regression guard that keeps it from coming back.
 
 Hard boundaries, enforced in code rather than in prompts:
 

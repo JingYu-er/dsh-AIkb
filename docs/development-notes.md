@@ -1,0 +1,274 @@
+# 开发笔记：故障、根因与防线
+
+> 这份文件只记**修过的故障**：用户看到什么、真正的根因是什么、怎么修的、拿什么证明修好了、
+> 以及下次怎么在提交前就挡住同类问题。
+>
+> 与 [NOTES.md](NOTES.md) 的分工：NOTES 记设计取舍、实测数字和被回退的方案；这里记「坑」。
+> 两者都按时间倒序，新的在上。
+
+约定：
+
+- **一条只记一个根因。** 一个提交里有两个独立根因就写两条，不要合并成「若干问题」。
+- **没有「防线」不算修完。** 防线必须是一个测试、一条代码不变量、一个报告字段或一条检查清单，
+  不能只写「以后注意」。
+- **同一个问题第二次出现时，先翻旧条目**，在旧条目下补一行「复发」，并说明上次的防线为什么没挡住。
+- 可以保留死路：试过但放弃的方案写一句「试过 X，失败因为 Y」，避免下一个人再走。
+
+---
+
+## 速查：反复出现的六种模式
+
+| 模式 | 典型症状 | 硬规则 |
+| --- | --- | --- |
+| 报告字段口径混淆 | 磁盘上明明有数据，报告却是 0 / missing | 库存、本次使用、能力必须分成不同字段；字段名要能单独回答其中一个问题 |
+| 失败被归零 | 权限错误、进程失败被写成「没有数据」 | 每个 catch 先分类 missing / denied / partial，禁止直接把异常变成 0 继续 |
+| 输入被静默忽略 | 请求返回 200，但什么都没保存 | 写接口必须确认「至少消费了一个字段」；旧 payload 形状要么兼容，要么 400 |
+| 派生状态只写一次 | 标成 stale / failed 后再也回不来 | 派生状态必须能由原始证据重算，并测双向转换 |
+| 缓存键漏输入 | 文件换了，查询还是旧内容 | key 必须列全影响输出的输入：path、size、mtime、版本、选项 |
+| 默认值多处复制 | 改了配置默认值，工具/设置页还是旧行为 | 默认值只定义一次，其余引用；变更时按清单核对五处 |
+
+---
+
+## 2026-11-28 — 向量就绪报告：把「本次用上」当成「库里已有」
+
+**提交** 9ac7d11（引入 library 报告）、3ed844e（修正口径）。
+
+**现象.** kb_query 的 library 块报告
+embeddedChunks: 0、vectorStatus: "missing"，维护提示让调用方「call kb_embed once」。
+但 MyObsidian 的 .wiki/index/vectors 里有 181 本书、27,073 块、384 维的完整向量，
+kb_doctor 也显示 missingVectors: 0。按旧报告会去重建这两万七千块向量。
+
+**根因.** 两层，都是把「本次查询的执行路径」当成了「库的库存」：
+
+1. embeddedChunks 的表达式绑定了 vectorStage：
+
+    ~~~ts
+    const vectorStage = vectors !== undefined && queryVector !== undefined && queryVector.length > 0;
+    const embeddedChunks = vectorStage && vectors !== undefined ? ... : 0;
+    ~~~
+
+   vectorStage 含 queryVector，所以只要本次没生成查询向量（rerank 分支、多问句融合分支提前
+   return、嵌入环境不可用），库存就报 0。
+
+2. rerank 与 extraQueries 分支在 loadVectors 之前就 return 了，连「磁盘上有多少」都没读到。
+3. maintenance 把 vectorStatus !== "ready" 直接等同于「没建」，没有区分
+   「没有向量」和「有向量、这次没用」。
+
+**修法.**
+
+- embeddedChunks 只依赖 vectors 是否存在：
+  vectors === undefined ? 0 : Math.min(vectors.ids.length, Math.floor(vectors.data.length / vectors.dims))。
+- library 新增 vectorUsed: boolean，记录本次是否真的走了向量阶段；库存与使用彻底分开。
+- 把 loadVectors 提前到 rerank / extraQueries 分支之前，提前 return 的路径也能报告真实库存。
+- maintenance 改成三分支：embeddedChunks === 0 才建议 kb_embed；partial 建议补剩余；
+  ready 但 vectorUsed === false 时只说明「本次 BM25」，不建议重建。
+- docs/TOOLS.md 明确两个字段的含义，避免调用方继续按旧口径判断。
+
+**验证.**
+
+- npm run typecheck 通过；npm test 395 pass / 0 fail（新增「stored vectors are reported even when
+  this query has no query vector」）；npm run build 通过。
+- 用构建后的 dist 模拟「向量已加载、没有查询向量」查 MyObsidian：
+  retrieval: "bm25"，library { sources: 181, chunks: 27073, embeddedChunks: 27073,
+  vectorStatus: "ready", vectorUsed: false }，旧误报消失。
+- 正常带 embedding 的查询仍是 hybrid（lexical 64 候选 / 17 ms，vector 64 / 26 ms）。
+
+**防线.**
+
+- 字段命名规则：库存用名词（embeddedChunks），本次用过去分词/Used（vectorUsed），
+  不允许一个字段同时承担两种含义。
+- 测试矩阵必须包含「有库存、没有本次路径」这一格；只测「有 queryVector」会漏掉整个 bug。
+- 维护提示按状态表决定，不按「只要不是 ready 就重建」的单一条件。
+
+---
+
+## 2026-11-28 — 向量写入被拒：权限失败被当成「没建」
+
+**提交** 5620257。
+
+**现象.** kb_embed 在受限 ACL / 沙箱环境下写 .wiki/index/vectors 时报
+PermissionError: [Errno 13] Permission denied，整轮向量任务失败；用 base 解释器
+（绕过 venv）重试后，同一个目录又能写。
+
+**根因.** 向量任务用 <toolchainDir>/venv 里的解释器；这个解释器在特定 ACL / 沙箱下继承不到
+目标目录的写权限。代码没有把「写被拒」和「没有数据」分开，也没有第二个可写解释器可用，
+于是失败只能以「没建出来」的形式暴露。
+
+**修法.**
+
+- src/adapters/pdf/python-env.ts 新增 venvFallbackInterpreter：读 pyvenv.cfg 的 home/executable
+  找到 base 解释器，并定位 venv 的 site-packages。
+- src/adapters/embeddings/embedding.ts 首次失败且 looksDenied(code, stderr, reports) 为真时，
+  用 base 解释器重跑一次，PYTHONPATH = venv site-packages + 原有 PYTHONPATH。
+- 只重试一次；重试仍失败就保留原始 stderr，不再掩盖。
+- src/tools/embed-runner.ts 负责把 fallback 传给嵌入任务。
+
+**验证.**
+
+- tests/python-env.test.ts：venv 能给出 base 解释器；普通解释器没有 fallback。
+- tests/embedding.test.ts：第一次 PermissionError、第二次成功，断言 command 与 PYTHONPATH。
+- 测试库真机验证：6 本书、1,212 块全部成功（NIST 800-53 908 块 / 122 s），
+  kb_doctor 显示 vectorFiles 6、missingVectors 0。
+
+**防线.**
+
+- 任何「写文件」步骤都必须区分 missing / denied / partial；denied 不能静默变成 0。
+- 失败报告保留原始 stderr，重试次数固定为 1，避免「失败—重试—再失败」拖长任务。
+- 测试必须模拟「第一次被拒、第二次成功」，只测成功路径无法证明 fallback 存在。
+
+---
+
+## 2026-11-28 — 设置开关：界面改了，服务端却什么都没存
+
+**提交** 56d7732。
+
+**现象.** 设置页勾选「允许写入」「向量检索」等开关后，刷新又回到旧值；旧版客户端直接发扁平
+配置 body 时，POST /config 返回 200，但配置没有变化。
+
+**根因.** 两个独立问题叠在一起：
+
+1. 开关的 onChange 只改本地 draft，真正保存依赖另一个动作；用户以为勾选即保存。
+2. 服务端只读 body.patch：
+
+    ~~~ts
+    const patch = pickPatch(isObject(body.patch) ? body.patch : {});
+    ~~~
+
+   扁平 body 被替换成空对象，saveConfig(空) 仍然成功返回 200。请求「成功」了，
+   但一个字段都没消费。
+
+**修法.**
+
+- 开关 onChange 立即 setDraft(next) 并 save(next)，标签改为「勾选即保存」。
+- 保存遇到 409 时先 GET 最新 revision，再重试一次，避免两个页面互相覆盖。
+- 服务端同时接受 body.patch 与扁平 body，扁平 body 不再被替换成空 patch。
+- 测试补「POST config accepts a flat settings body」。
+
+**验证.**
+
+- tests/settings-api.test.ts：扁平 body 能保存 allowWrites 与 ocrWorkers；原有 stale revision
+  用例仍拒绝写入且文件不变。
+- 面板改为 onChange 即保存，成功后 adopt 响应并显示 revision；本轮没有人工回归 GUI，
+  刷新后保持属于修复目标，由保存路径与单元测试覆盖。
+
+**防线.**
+
+- 写接口不允许「忽略全部输入还返回 200」；至少要 400，或明确报告 ignored 字段。
+- 前后端契约测试同时覆盖两种 payload 形状；只测新形状会漏掉旧客户端。
+- UI 的每次状态变更都要有可见的保存结果，不能只改本地 draft。
+
+---
+
+## 2026-11-28 — 记忆引用：stale 成了单向门，还误伤无关条目
+
+**提交** 611b861。
+
+**现象.** 一条记忆的原文引用暂时找不到时会被标成 stale；之后原文恢复，它仍然是 stale。
+更糟的是，写入一条新记忆时，其他条目可能被一起误判成 stale。
+
+**根因.** 两个问题：
+
+1. 合并前只预载了「来件引用」的路径：
+
+    ~~~ts
+    await sources.preload(evidence.map((entry) => entry.path));
+    ~~~
+
+   但 planConsolidation 会重查所有条目；其他条目的路径不在 resolver 里，于是「找不到原文」，
+   valid = 0，被标成 stale。
+2. 循环开头直接跳过 stale：
+
+    ~~~ts
+    if (item.status === "stale" || item.evidence.length === 0) continue;
+    ~~~
+
+   stale 变成终态，即使证据恢复也不再检查。
+
+**修法.**
+
+- 预载路径改为「来件引用 ∪ 所有已存条目的引用路径」。
+- 不再跳过 stale 条目；每次合并都重新核对全部证据。
+- 全部证据重新可解析时，把状态改回 verified，并记录一条 restore 动作；
+  ConsolidationActionKind 增加 "restore"。
+
+**验证.**
+
+- tests/vault-memory.test.ts 新增「restores a stale item once its evidence resolves again」；
+  原有「找不到证据标 stale」用例继续通过。
+- 一次写入不再因为 resolver 未预载而把无关条目误判成 stale。
+
+**防线.**
+
+- 派生状态（stale / verified）必须能由原始证据重算，不能只写一次。
+- 任何「跳过某状态」的分支都要问：这个状态还会不会变回去？如果会，就不能 continue。
+- 测试必须双向：verified → stale，以及 stale → verified。
+
+---
+
+## 2026-11-28 — 笔记默认检索：缓存键漏了「内容变了但 mtime 没变」
+
+**提交** de8f29f。
+
+**现象.** 笔记层默认关闭，用户以为书库搜不到自己的笔记；开启后，如果笔记被 checkout、
+rsync -t 或其他保留时间戳的方式替换，查询仍可能命中旧索引。
+
+**根因.** 笔记索引缓存键只用了「文件数 + 最新 mtime + 模式」：
+
+~~~ts
+const key = files.length + ":" + newest + ":" + (fieldWeight ? "field" : "legacy");
+~~~
+
+替换一篇笔记时，文件数不变、最新 mtime 可能不变甚至更旧，key 就命中旧缓存。另一个问题是
+notesLayer 默认值同时出现在 config DEFAULTS、settings API、工具描述等多处，改一处容易漏。
+
+**修法.**
+
+- 缓存键改为逐文件 path + size + mtime，再拼模式；任何一篇内容变化都会换 key。
+- notesLayer 默认改为 true，notesLimit 默认 3；config、settings、工具 schema、文档、测试同步。
+- kb_doctor 增加 latestNoteAt / latestNotePath，回答「笔记层看到的最新一篇是什么」。
+- 笔记向量复用书向量的 base 解释器 fallback（与上一条同源）。
+
+**验证.**
+
+- tests/kb-query-notes-default.test.ts：默认开启能命中笔记；显式关闭为 0；显式开启又能命中。
+- tests/config-store.test.ts 与 tests/kb-doctor.test.ts 补默认值与最新笔记字段。
+- 真机 MyObsidian：181 个来源、27,073 块；查询「运算放大器 偏置电流」命中 3 条笔记 + 2 条书页。
+
+**防线.**
+
+- 缓存 key 必须列全影响输出的输入；「最新 mtime」不是内容指纹。
+- 默认值只在一处定义，其余引用；改默认值时按五处清单核对：config DEFAULTS、settings API、
+  工具 schema/描述、文档、测试。
+- 新默认值必须有「默认 / 显式关闭 / 显式开启」三态测试。
+
+---
+
+## 追加模板
+
+复制下面这段，放在「速查」之后、旧条目之前：
+
+~~~md
+## YYYY-MM-DD — 一句话说清故障
+
+**提交** 短哈希（如果是多次提交，写清哪次引入、哪次修正）。
+
+**现象.** 用户看到的具体字段 / 命令 / 数字，不要写「有问题」。
+
+**根因.** 不是「代码写错了」，而是哪条不变量被破坏；指到函数、字段或分支。
+
+**修法.** 改了什么，为什么这样改；放弃的方案也写一句。
+
+**验证.** 命令 + 数字 + 真实库结果；至少一个「修复前会失败」的用例。
+
+**防线.** 测试名 / 代码不变量 / 报告字段 / 检查清单；没有防线就还没修完。
+~~~
+
+## 提交前 60 秒检查
+
+1. 这次改的是**报告字段**吗？库存、本次使用、能力是否分开了？没有该路径时值是什么？
+2. 这次改的是**失败处理**吗？missing / denied / partial 是否分开？有没有把异常变成 0？
+3. 这次改的是**写接口或设置页**吗？旧 payload 还能不能存？空输入会不会返回 200？
+4. 这次改的是**派生状态**吗？能不能从原始证据重算？反向转换有没有测试？
+5. 这次改的是**缓存**吗？key 是否覆盖 path / size / mtime / 版本 / 选项？
+6. 这次改的是**默认值**吗？五处是否同步？三态测试有没有？
+7. 是否在 docs/development-notes.md 追加了一条？旧条目需要补「复发」吗？
