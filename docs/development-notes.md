@@ -45,7 +45,7 @@
 解包 ≤ 5 MB、文件 ≤ 600）；`package.json` 的 `files` 改为收整个 `docs/`，scripts 加 `test:pack` / `test:size`；
 README 计数改 396，`kb_query` 口径补上笔记层默认检索与 `library.vectorUsed`；旧 HANDOFF 归档，当前状态重写。
 
-**验证.** `npm run test:size`：402 files、516,192 B 压缩、2,222,324 B 解包，exit 0；
+**验证.** `npm run test:size`：402 files，约 504 KiB 压缩 / 2.17 MiB 解包，在 1.5 MB / 5 MB / 600 上限内；
 `npm test`：396 pass / 0 fail；`npm pack --dry-run --json` 可解析。
 
 **防线.** 每次改文档或打包跑 `npm run test:size`；`docs/reading-guide.md` 的数字必须与 `npm test` /

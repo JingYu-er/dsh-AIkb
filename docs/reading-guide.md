@@ -13,8 +13,8 @@
 | 宿主 HTTP 路由 | 0 | `src/`（面板走 iframe `:7341`） |
 | 独立 UI server 路由 | 38 | `scripts/kb-ui.mjs` |
 | npm 包文件 | 402 | `npm pack --dry-run` |
-| npm 包压缩 | 516,192 B（504.1 KiB） | `npm pack --dry-run` |
-| npm 包解包 | 2,222,324 B（2,170.2 KiB） | `npm pack --dry-run` |
+| npm 包压缩 | 约 516 KB（504 KiB） | `npm run test:size` |
+| npm 包解包 | 约 2.22 MB（2,170 KiB） | `npm run test:size` |
 | 仓库跟踪文件 | 180 | `git ls-files` |
 | `dist/` 占用 | 2,708 KiB | `du -sk dist` |
 
