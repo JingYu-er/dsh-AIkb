@@ -130,6 +130,30 @@ test('preferences and gaps need no documentary evidence', async () => {
   }
 });
 
+test('adding an item keeps unrelated verified evidence verified', async () => {
+  const root = await makeVault();
+  try {
+    await seedIndex(root);
+    const tool = toolFor(root);
+    const claim = await tool.execute({
+      action: 'add',
+      kind: 'claim',
+      subject: 'LM7805 输出',
+      statement: 'LM7805 输出 5 V',
+      evidence: [{ path: 'manual.pdf', unit: 'page', locator: 1, quote: 'LM7805 output is 5 V' }],
+    }, {});
+    assert.equal(claim.ok, true);
+    const gap = await tool.execute({ action: 'add', kind: 'unknown', subject: '温度漂移', statement: '还没查到高温下的偏置电流' }, {});
+    assert.equal(gap.ok, true);
+    const ledger = await readLedger(root);
+    const stored = ledger.find((item) => item.kind === 'claim');
+    assert.ok(stored !== undefined);
+    assert.equal(stored.status, 'verified', 'an unrelated add must not strand earlier evidence');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('evidence resolves a markdown note section, never a note page', async () => {
   const root = await makeVault();
   try {

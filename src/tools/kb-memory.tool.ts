@@ -660,7 +660,15 @@ export function createKbMemoryTool(deps: KbMemoryDeps) {
           item.id = item.id === '' ? memoryId(item) : item.id;
 
           const sources = new MemorySources(fs, shas);
-          await sources.preload(evidence.map((entry) => entry.path));
+          // Consolidation below re-checks every stored item, so the resolver must
+          // already hold every evidence path; preloading only the incoming quote
+          // made unrelated items look like they had lost their source.
+          await sources.preload([
+            ...new Set([
+              ...evidence.map((entry) => entry.path),
+              ...items.flatMap((existing) => existing.evidence.map((entry) => entry.path)),
+            ]),
+          ]);
           const needsEvidence =
             evidence.length > 0 || kind === 'tension' || (kind === 'claim' && statusOf(args.status) !== 'derived');
           if (needsEvidence) {

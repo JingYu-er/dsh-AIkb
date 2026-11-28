@@ -79,7 +79,7 @@ export interface ForgetOptions {
   force?: boolean;
 }
 
-export type ConsolidationActionKind = 'dedupe' | 'promote' | 'stale' | 'dispute';
+export type ConsolidationActionKind = 'dedupe' | 'promote' | 'stale' | 'restore' | 'dispute';
 
 export interface ConsolidationAction {
   kind: ConsolidationActionKind;
@@ -690,7 +690,7 @@ export function planConsolidation(
 
   for (const item of survivors) {
     if (item.kind === 'preference' || item.kind === 'unknown') continue;
-    if (item.status === 'stale' || item.evidence.length === 0) continue;
+    if (item.evidence.length === 0) continue;
     let valid = 0;
     const problems: string[] = [];
     for (const evidence of item.evidence) {
@@ -703,6 +703,12 @@ export function planConsolidation(
     if (valid === 0 && problems.length > 0) {
       item.status = 'stale';
       actions.push({ kind: 'stale', id: item.id, reason: `no usable evidence (${unique(problems).join(', ')})` });
+    } else if (item.status === 'stale' && valid === item.evidence.length && problems.length === 0) {
+      // A stale mark is a statement about the evidence *at that moment*; when the
+      // same quotes verify again, the item goes back to verified instead of being
+      // stuck stale forever.
+      item.status = 'verified';
+      actions.push({ kind: 'restore', id: item.id, reason: 'evidence resolves again' });
     }
   }
 

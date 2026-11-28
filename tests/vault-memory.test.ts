@@ -310,6 +310,13 @@ describe('planConsolidation', () => {
     assert.ok(result.actions.some((action) => action.kind === 'stale' && action.id === 'stale-1'));
   });
 
+  it('restores a stale item once its evidence resolves again', () => {
+    const back = makeItem({ id: 'stale-3', status: 'stale' });
+    const result = planConsolidation([back], { now: NOW, resolve, currentShas: shas });
+    assert.equal(result.items[0]?.status, 'verified');
+    assert.ok(result.actions.some((action) => action.kind === 'restore' && action.id === 'stale-3'));
+  });
+
   it('marks both sides of a numeric contradiction disputed', () => {
     const left = makeItem({
       id: 'dispute-1',
