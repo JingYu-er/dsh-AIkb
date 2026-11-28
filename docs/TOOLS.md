@@ -248,10 +248,14 @@ when edition families were detected, `queries` when phrasings were fused),
 `reranked` (true only when a cross-encoder actually reordered this list),
 `coverage` (0..1, share of the question's vocabulary the corpus knows),
 `library` (`sources`, `chunks`, `embeddedChunks`, `vectorStatus`
-`"ready" | "partial" | "missing"`, `notes`, `noteVectors`). `vectorStatus` is the
-maintenance signal: when it is not `"ready"` the rendered report says so and the
-caller should run `kb_embed` once, then retry, instead of answering from BM25
-alone. If the model or vectors are unavailable the query silently falls back to
+`"ready" | "partial" | "missing"`, `vectorUsed`, `notes`, `noteVectors`).
+`embeddedChunks` counts the vectors found on disk, independent of whether this
+query had a query vector; `vectorUsed` says whether the vector stage actually
+scored them. `vectorStatus` is the maintenance signal: when it is not `"ready"`
+the rendered report says so and the caller should run `kb_embed` once, then
+retry, instead of answering from BM25 alone. A ready store with `vectorUsed:
+false` means the query embedding was unavailable (or rerank/fused queries
+superseded it), not that the vectors need rebuilding. If the model or vectors are unavailable the query silently falls back to
 BM25 instead of failing.
 
 Every hit carries the note/book path, the 1-based page, and the TOC section.

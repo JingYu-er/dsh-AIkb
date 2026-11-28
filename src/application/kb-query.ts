@@ -147,6 +147,8 @@ export interface QueryReport {
     readonly chunks: number;
     readonly embeddedChunks: number;
     readonly vectorStatus: 'ready' | 'partial' | 'missing';
+    /** True only when this query actually scored chunk vectors (a query vector was available). */
+    readonly vectorUsed: boolean;
     readonly notes: boolean;
     readonly noteVectors: boolean;
   };
@@ -609,7 +611,7 @@ export function emptyQueryReport(vaultRoot: string, queryText: string, error: un
     vaultRoot,
     query: queryText,
     hits: [],
-    library: { sources: 0, chunks: 0, embeddedChunks: 0, vectorStatus: 'missing', notes: false, noteVectors: false },
+    library: { sources: 0, chunks: 0, embeddedChunks: 0, vectorStatus: 'missing', vectorUsed: false, notes: false, noteVectors: false },
     searched: { sources: 0, chunks: 0 },
     trace,
     elapsedMs: 0,
@@ -757,9 +759,11 @@ export async function runQuery(fs: QueryFs, queryText: string, topK = 8, options
   const vectors = options.vectors;
   const queryVector = options.queryVector;
   const vectorStage = vectors !== undefined && queryVector !== undefined && queryVector.length > 0;
-  const embeddedChunks = vectorStage && vectors !== undefined
-    ? Math.min(vectors.ids.length, Math.floor(vectors.data.length / vectors.dims))
-    : 0;
+  // Inventory, not usage: a caller that loads the store for reporting still gets the true
+  // embedded count even when it had no query vector and the stage never ran.
+  const embeddedChunks = vectors === undefined
+    ? 0
+    : Math.min(vectors.ids.length, Math.floor(vectors.data.length / vectors.dims));
   let vectorCount = 0;
   let vectorHits: VectorHit[] = [];
   const vectorStarted = Date.now();
@@ -989,6 +993,7 @@ export async function runQuery(fs: QueryFs, queryText: string, topK = 8, options
       chunks: catalogChunks,
       embeddedChunks,
       vectorStatus: embeddedChunks === 0 ? 'missing' : embeddedChunks < catalogChunks ? 'partial' : 'ready',
+      vectorUsed: vectorStage,
       notes: options.notesLayer === true,
       noteVectors,
     },

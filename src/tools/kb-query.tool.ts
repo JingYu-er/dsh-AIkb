@@ -165,6 +165,7 @@ const OUTPUT_SCHEMA: SchemaNode = {
         chunks: { type: 'integer', required: true },
         embeddedChunks: { type: 'integer', required: true },
         vectorStatus: { type: 'string', required: true, enum: ['ready', 'partial', 'missing'] },
+        vectorUsed: { type: 'boolean', required: true },
         notes: { type: 'boolean', required: true },
         noteVectors: { type: 'boolean', required: true },
       },
@@ -285,8 +286,12 @@ function renderReport(report: QueryReport): string {
       + (report.notes.embed ? ' + vectors' : '')
       + (report.notes.rerank ? ' + rerank' : '');
   lines.push('query: ' + report.query + ' | ' + report.searched.chunks + ' chunks from ' + report.searched.sources + ' sources | ' + mode + coverage + notesMode + ' | ' + report.elapsedMs + ' ms');
-  if (report.library.vectorStatus !== 'ready') {
-    lines.push('maintenance: ' + report.library.embeddedChunks + '/' + report.library.chunks + ' chunks embedded (' + report.library.vectorStatus + ') — call kb_embed once, then retry; do not answer from BM25 alone');
+  if (report.library.embeddedChunks === 0) {
+    lines.push('maintenance: 0/' + report.library.chunks + ' chunks embedded (missing) — call kb_embed once, then retry; do not answer from BM25 alone');
+  } else if (report.library.vectorStatus !== 'ready') {
+    lines.push('maintenance: ' + report.library.embeddedChunks + '/' + report.library.chunks + ' chunks embedded (' + report.library.vectorStatus + ') — call kb_embed to fill the rest, then retry');
+  } else if (!report.library.vectorUsed && report.reranked !== true && report.searched.queries === undefined) {
+    lines.push('note: ' + report.library.embeddedChunks + ' chunk vectors are stored, but this query ran BM25 only (the query embedding was unavailable)');
   }
   report.hits.forEach((hit, index) => {
     const from = hit.pageStart ?? hit.page;
@@ -431,6 +436,7 @@ export function createKbQueryTool(deps: KbQueryDeps) {
           .map((text) => text.trim())
           .filter((text) => text !== '')
           .slice(0, 5);
+        const vectors = deps.embedEnabled === false ? undefined : loadVectors(root);
         const window = {
           // Learned pairs bridge a Chinese question to English books. Measured on 104 questions:
           // applying them to English queries cost a hit on the small English set, so the default
@@ -445,6 +451,7 @@ export function createKbQueryTool(deps: KbQueryDeps) {
           ...(extraQueries.length === 0 ? {} : { queries: extraQueries }),
           ...(useNotes ? { notesLayer: true, notesLimit: args.notesLimit ?? 3 } : { notesLayer: false }),
           ...noteWindow,
+          ...(vectors === undefined ? {} : { vectors }),
         };
         // Reranking supersedes the vector tail slots: the cross-encoder compares the query with each
         // passage directly, so spending 1-2 s on a query embedding and then ignoring its hits is waste.
@@ -456,7 +463,6 @@ export function createKbQueryTool(deps: KbQueryDeps) {
         if (extraQueries.length > 0) {
           return await runQuery(new NodeVaultFs(root), args.query, args.topK ?? 8, window);
         }
-        const vectors = deps.embedEnabled === false ? undefined : loadVectors(root);
         if (vectors === undefined || deps.prepareEmbedding === undefined) {
           return await runQuery(new NodeVaultFs(root), args.query, args.topK ?? 8, window);
         }
@@ -473,7 +479,6 @@ export function createKbQueryTool(deps: KbQueryDeps) {
         });
         return await runQuery(new NodeVaultFs(root), args.query, args.topK ?? 8, {
           ...window,
-          vectors,
           vectorShare: VECTOR_SHARE,
           ...(queryVector === undefined ? {} : { queryVector }),
         });

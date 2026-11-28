@@ -94,10 +94,32 @@ test('the vector stage reports its candidates and wall time when embeddings are 
   assert.equal(report.trace.stages.vector.ran, true);
   assert.equal(report.trace.stages.vector.candidates, 2);
   assert.equal(report.searched.vectors, 2);
+  assert.equal(report.library.embeddedChunks, 2);
+  assert.equal(report.library.vectorStatus, 'ready');
+  assert.equal(report.library.vectorUsed, true);
   for (const stage of Object.values(report.trace.stages)) {
     assert.ok(Number.isInteger(stage.ms));
     assert.ok(stage.ms >= 0);
   }
+});
+
+test('stored vectors are reported even when this query has no query vector', async () => {
+  clearQueryCache();
+  const vectors: VectorStore = {
+    ids: CHUNKS.map((chunk) => chunk.id),
+    data: new Float32Array([1, 0, 0, 1]),
+    dims: 2,
+  };
+  const report = await runQuery(vault('/vault-vector-inventory'), '稳压管 限流电阻', 5, {
+    cache: false,
+    vectors,
+  });
+  assert.equal(report.library.embeddedChunks, 2);
+  assert.equal(report.library.vectorStatus, 'ready');
+  assert.equal(report.library.vectorUsed, false);
+  assert.equal(report.retrieval, 'bm25');
+  assert.equal(report.trace.stages.vector.ran, false);
+  assert.equal(report.searched.vectors, undefined);
 });
 
 test('trace counts the phrasings that were actually searched', async () => {
