@@ -16,7 +16,7 @@ Input: `{ vaultPath?: string }`
 
 Output: `ok`, `error` (code + message), `checks[]` (`.obsidian`, `notes`,
 `sources`, `versioning`, `manifest`, `python.pymupdf`), `counts` (notes, sources,
-attachments), `byExtension`, `layout` (inbox / .wiki / books.jsonl presence),
+attachments, `latestNoteAt` + `latestNotePath` so a stale note index is visible), `byExtension`, `layout` (inbox / .wiki / books.jsonl presence),
 `booksManifest` (entries, bytes), `python` (`ok`, `pythonPath`, `source`
 configured|venv|system, `venvPath`, `pymupdfVersion`, `errors`), `index` (cache
 size and mtime, catalog vs chunk files, orphan/missing chunk files, empty
@@ -120,6 +120,15 @@ Expect vector hits to be semantically right but page-imprecise: e5-small maps a
 section to the right topic yet can land ~20 pages away, and long Chinese
 technical text produces a compressed cosine range (0.85–0.93 even for unrelated
 chunks). Verify a vector-only hit on the original page before quoting it.
+
+The vault's own markdown notes are searched on every query (`notesLayer: true`,
+the default; config key of the same name, settings toggle "同时检索笔记"). Note
+blocks are chunked by heading, scored with the same BM25, and merged into the
+book hits by normalised score, so a note can outrank a vague book page; each such
+hit carries `kind: "note"`. `notesLimit` (default 3) caps how many notes join.
+Set `notesLayer: false` to search books only. The note cache is keyed by every
+note's path, size and mtime, so an edit is visible on the next query; the layer
+costs 65–75 ms on a 500-note vault.
 
 The index is language-mixed (Chinese notes next to English manuals), so the
 tokenizer emits CJK bigrams plus lowercased Latin words and drops question
@@ -230,16 +239,20 @@ lose (17-question set: page@1 13/17 → 10/17, page@5 16/17 → 13/17, MRR 0.85 
 English query is enough. Blank and duplicate phrasings collapse back to the
 single-query path (and `searched.queries` is then absent).
 
-Input: `{ query: string, queries?: string[], topK?: number, expand?: "none" | "page" | "section", maxContextChars?: number, rerank?: boolean, rerankBlend?: number, vaultPath?: string }`
+Input: `{ query: string, queries?: string[], topK?: number, expand?: "none" | "page" | "section", maxContextChars?: number, rerank?: boolean, rerankBlend?: number, notesLayer?: boolean, notesLimit?: number, vaultPath?: string }`
 
 Output: `hits[]` (`path`, `page`, `pageStart?`, `pageEnd?`, `section?`, `score`, `excerpt`,
 `context?`), `searched` (`sources`, `chunks`, `vectors` when hybrid, `families`
 when edition families were detected, `queries` when phrasings were fused),
 `retrieval` (`"bm25"` or `"hybrid"`; remains `"bm25"` for a fused list),
 `reranked` (true only when a cross-encoder actually reordered this list),
-`coverage` (0..1, share of the question's vocabulary the corpus knows). If
-the model or vectors are unavailable the query silently falls back to BM25
-instead of failing.
+`coverage` (0..1, share of the question's vocabulary the corpus knows),
+`library` (`sources`, `chunks`, `embeddedChunks`, `vectorStatus`
+`"ready" | "partial" | "missing"`, `notes`, `noteVectors`). `vectorStatus` is the
+maintenance signal: when it is not `"ready"` the rendered report says so and the
+caller should run `kb_embed` once, then retry, instead of answering from BM25
+alone. If the model or vectors are unavailable the query silently falls back to
+BM25 instead of failing.
 
 Every hit carries the note/book path, the 1-based page, and the TOC section.
 Answers must be built from these hits; the tool never invents a citation.

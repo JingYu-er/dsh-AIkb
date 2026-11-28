@@ -156,6 +156,19 @@ const OUTPUT_SCHEMA: SchemaNode = {
         queries: { type: 'integer' },
       },
     },
+    library: {
+      type: 'object',
+      required: true,
+      additionalProperties: false,
+      properties: {
+        sources: { type: 'integer', required: true },
+        chunks: { type: 'integer', required: true },
+        embeddedChunks: { type: 'integer', required: true },
+        vectorStatus: { type: 'string', required: true, enum: ['ready', 'partial', 'missing'] },
+        notes: { type: 'boolean', required: true },
+        noteVectors: { type: 'boolean', required: true },
+      },
+    },
     retrieval: { type: 'string' },
     reranked: { type: 'boolean' },
     coverage: { type: 'number' },
@@ -272,6 +285,9 @@ function renderReport(report: QueryReport): string {
       + (report.notes.embed ? ' + vectors' : '')
       + (report.notes.rerank ? ' + rerank' : '');
   lines.push('query: ' + report.query + ' | ' + report.searched.chunks + ' chunks from ' + report.searched.sources + ' sources | ' + mode + coverage + notesMode + ' | ' + report.elapsedMs + ' ms');
+  if (report.library.vectorStatus !== 'ready') {
+    lines.push('maintenance: ' + report.library.embeddedChunks + '/' + report.library.chunks + ' chunks embedded (' + report.library.vectorStatus + ') — call kb_embed once, then retry; do not answer from BM25 alone');
+  }
   report.hits.forEach((hit, index) => {
     const from = hit.pageStart ?? hit.page;
     const pages = hit.pageEnd === undefined || hit.pageEnd <= from ? ' p.' + from : ' p.' + from + '-' + hit.pageEnd;

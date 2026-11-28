@@ -31,6 +31,9 @@ test('kb_query searches notes by default and can opt out', async () => {
     const on = await tool.execute({ query: 'quokka calibration', topK: 5 }, {});
     assert.equal(on.notes?.hits, 1);
     assert.equal(on.hits[0]?.kind, 'note');
+    assert.equal(on.library.notes, true);
+    assert.equal(on.library.vectorStatus, 'missing');
+    assert.equal(on.library.embeddedChunks, 0);
     const offTool = createKbQueryTool({ resolveRoot: () => root, notesLayerDefault: false });
     const off = await offTool.execute({ query: 'quokka calibration', topK: 5 }, {});
     assert.equal(off.notes?.hits ?? 0, 0);

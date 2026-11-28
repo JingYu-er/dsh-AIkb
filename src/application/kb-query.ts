@@ -141,6 +141,15 @@ export interface QueryReport {
   readonly hits: readonly QueryHit[];
   readonly searched: { readonly sources: number; readonly chunks: number; readonly vectors?: number; readonly families?: number; readonly queries?: number };
   readonly retrieval?: 'bm25' | 'hybrid';
+  /** What the index can answer from right now; a caller uses it to decide kb_embed / kb_ingest. */
+  readonly library: {
+    readonly sources: number;
+    readonly chunks: number;
+    readonly embeddedChunks: number;
+    readonly vectorStatus: 'ready' | 'partial' | 'missing';
+    readonly notes: boolean;
+    readonly noteVectors: boolean;
+  };
   /** True when a cross-encoder reordered the candidates for this query. */
   readonly reranked?: boolean;
   /** IDF-weighted share of the question's tokens that appear anywhere in the corpus (0..1). */
@@ -594,7 +603,17 @@ export function emptyQueryReport(vaultRoot: string, queryText: string, error: un
     },
     elapsedMs: 0,
   };
-  return { ok: false, error: { code, message }, vaultRoot, query: queryText, hits: [], searched: { sources: 0, chunks: 0 }, trace, elapsedMs: 0 };
+  return {
+    ok: false,
+    error: { code, message },
+    vaultRoot,
+    query: queryText,
+    hits: [],
+    library: { sources: 0, chunks: 0, embeddedChunks: 0, vectorStatus: 'missing', notes: false, noteVectors: false },
+    searched: { sources: 0, chunks: 0 },
+    trace,
+    elapsedMs: 0,
+  };
 }
 
 /**
@@ -738,6 +757,9 @@ export async function runQuery(fs: QueryFs, queryText: string, topK = 8, options
   const vectors = options.vectors;
   const queryVector = options.queryVector;
   const vectorStage = vectors !== undefined && queryVector !== undefined && queryVector.length > 0;
+  const embeddedChunks = vectorStage && vectors !== undefined
+    ? Math.min(vectors.ids.length, Math.floor(vectors.data.length / vectors.dims))
+    : 0;
   let vectorCount = 0;
   let vectorHits: VectorHit[] = [];
   const vectorStarted = Date.now();
@@ -944,6 +966,8 @@ export async function runQuery(fs: QueryFs, queryText: string, topK = 8, options
   };
   const hybrid = vectorCount > 0 && fused === undefined;
   const noteHits = hits.filter((hit) => hit.kind === 'note').length;
+  const catalogChunks = snapshot.documents.length;
+  const noteVectors = options.notesVectors !== undefined && options.notesQueryVector !== undefined;
   return {
     ok: true,
     vaultRoot: fs.root,
@@ -960,6 +984,14 @@ export async function runQuery(fs: QueryFs, queryText: string, topK = 8, options
           },
         }
       : {}),
+    library: {
+      sources: snapshot.sources,
+      chunks: catalogChunks,
+      embeddedChunks,
+      vectorStatus: embeddedChunks === 0 ? 'missing' : embeddedChunks < catalogChunks ? 'partial' : 'ready',
+      notes: options.notesLayer === true,
+      noteVectors,
+    },
     searched: {
       sources: snapshot.sources,
       chunks: snapshot.documents.length,
