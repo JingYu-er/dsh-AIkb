@@ -75,6 +75,33 @@ test('terms absent from every chunk report no-term-match', async () => {
   assert.equal(report.trace.noHitReason, 'no-term-match');
   assert.equal(report.trace.stages.lexical.candidates, 0);
   assert.equal(report.trace.stages.vector.candidates, 0);
+  assert.equal(report.trace.expansions, undefined);
+});
+
+test('the trace names each expansion source', async () => {
+  clearQueryCache();
+  const report = await runQuery(vault('/vault-trace-expansions'), 'RAG 斩波稳零', 5, {
+    cache: false,
+    glossary: [{ a: '斩波稳零', b: 'chopper stabilisation' }],
+    entities: [{ label: 'RAG', aliases: ['Retrieval-Augmented Generation'] }],
+  });
+  assert.deepEqual(report.trace.expansions, [
+    { term: 'chopper stabilisation', source: 'glossary' },
+    { term: 'Retrieval-Augmented Generation', source: 'entity' },
+  ]);
+});
+
+test('short Latin entity forms do not match inside other words', async () => {
+  clearQueryCache();
+  const report = await runQuery(vault('/vault-trace-boundary'), 'reflection tokens', 5, {
+    cache: false,
+    entities: [
+      { label: 'REF', aliases: ['reference'] },
+      { label: 'EN/UVLO', aliases: ['EN'] },
+      { label: '传输延时', aliases: ['ns', 'in'] },
+    ],
+  });
+  assert.equal(report.trace.expansions, undefined);
 });
 
 test('the vector stage reports its candidates and wall time when embeddings are supplied', async () => {

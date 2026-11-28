@@ -251,7 +251,9 @@ when edition families were detected, `queries` when phrasings were fused),
 `"ready" | "partial" | "missing"`, `vectorUsed`, `notes`, `noteVectors`).
 `embeddedChunks` counts the vectors found on disk, independent of whether this
 query had a query vector; `vectorUsed` says whether the vector stage actually
-scored them. `vectorStatus` is the maintenance signal: when it is not `"ready"`
+scored them. `trace.expansions` lists the extra terms added to the widened lexical pass and
+whether each came from the harvested glossary (`glossary`) or a map label/alias (`entity`); it is
+absent when the query was not widened. `vectorStatus` is the maintenance signal: when it is not `"ready"`
 the rendered report says so and the caller should run `kb_embed` once, then
 retry, instead of answering from BM25 alone. A ready store with `vectorUsed:
 false` means the query embedding was unavailable (or rerank/fused queries
@@ -272,9 +274,11 @@ documents that changed; reading the map never rebuilds it.
 Input: `{ action?: "coverage" | "docs" | "entities" | "sections" | "build", query?: string, path?: string, limit?: number, vaultPath?: string }`
 
 `build` writes `.wiki/index/map.json`; the other actions read it and answer
-`kb.map.missing` until a map exists. `entities` accepts a query and matches the
-shortest alias and its family variants (ADA4505 finds ADA4505-1/-2/-4), which is
-how you check "did I miss a part" before answering. Output carries
+`kb.map.missing` until a map exists. Entity extraction keeps acronyms and mixed-case names
+(`RAG`, `Self-RAG`, `GraphRAG`, `GPT-4`), links a parenthesised definition to its acronym in
+either order, and skips reference-list pages so a citation does not become a mention. `entities`
+accepts a query and matches the shortest alias and its family variants (ADA4505 finds
+ADA4505-1/-2/-4), which is how you check "did I miss a part" before answering. Output carries
 `coverage` (`docs`, `sections`, `entities`, `unparsed`), `docs[]`
 (`path`, `pages`, `sections`, `forms`), `sections[]` and `entities[]`
 (`id`, `label`, `forms`, `mentions`).

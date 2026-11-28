@@ -422,6 +422,47 @@ test('a glossary pair admits a cross-script term and its alias', async () => {
   }
 });
 
+test('AI names, bracket definitions and their aliases survive extraction; references do not', async () => {
+  const root = await makeVault([
+    {
+      path: '书/rag.pdf',
+      sha: SHA_A,
+      pages: 2,
+      chunks: [
+        {
+          page: 1,
+          section: '检索增强',
+          text: [
+            'Retrieval-Augmented Generation (RAG) 把检索与生成结合。',
+            'RAG 减少幻觉。',
+            'Self-RAG 会反思。',
+            'Self-RAG 判断是否需要检索。',
+            'GraphRAG 用图组织知识。',
+            'GraphRAG 支持多跳问答。',
+            'GPT-4 是生成模型。',
+            'GPT-4 在 2023 年发布。',
+          ].join('\n'),
+        },
+        { page: 2, section: 'References', text: 'RAG. arXiv:2005.11401.\nSelf-RAG. arXiv:2310.11511.' },
+      ],
+    },
+  ]);
+  try {
+    const map = await buildMap(new NodeVaultFs(root), { now: T1 });
+    const ids = map.entities.map((entity) => entity.id);
+    for (const id of ['rag', 'self-rag', 'graphrag', 'gpt-4']) {
+      assert.ok(ids.includes(id), id + ' should be extracted, got ' + ids.join(','));
+    }
+    assert.equal(ids.includes('gpt'), false, 'GPT-4 must not also yield a bare GPT entity');
+    const rag = map.entities.find((entity) => entity.id === 'rag');
+    assert.ok(rag);
+    assert.ok(rag.aliases.some((alias) => alias.toLowerCase().includes('retrieval-augmented')));
+    assert.equal(rag.mentions.some((mention) => mention.locator === 2), false);
+  } finally {
+    await cleanup(root);
+  }
+});
+
 test('report API normalizes paths and finds entities exactly then case-insensitively', async () => {
   const root = await makeVault([
     {

@@ -156,6 +156,30 @@ const DIGIT_LED_MODEL = /^\d{1,2}[A-Z][A-Z0-9]*\d$/u;
 /** "P12" in a table of contents is a page reference, not a pin. */
 const PAGE_REFERENCE = /^p\d{1,3}$/iu;
 
+/** Uppercase acronyms and mixed-case technical names; digit-led models stay with IDENTIFIER_TOKEN. */
+const TECH_TOKEN = /(?<![A-Za-z0-9-\/])(?:[A-Z]{2,10}(?![\/-][A-Za-z0-9])|[A-Z][A-Za-z0-9]*(?:[-\/][A-Za-z0-9]+)+|[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*)\b/gu;
+/** Uppercase words that are grammar, not terminology. */
+const TECH_STOP = new Set([
+  'THE', 'AND', 'FOR', 'WITH', 'THIS', 'THAT', 'FROM', 'INTO', 'OVER', 'UNDER', 'THESE', 'THOSE',
+  'THEN', 'THAN', 'WHEN', 'WHERE', 'WHICH', 'WHILE', 'WHAT', 'WILL', 'WOULD', 'COULD', 'SHOULD',
+  'HAVE', 'HAS', 'ARE', 'WAS', 'WERE', 'BEEN', 'BEING', 'NOT', 'BUT', 'ALL', 'ANY', 'CAN', 'MAY',
+  'MIGHT', 'MUST', 'OUR', 'YOUR', 'THEIR', 'ITS', 'HIS', 'HER', 'THEY', 'WE', 'YOU', 'USE', 'USED',
+  'USING', 'ONE', 'TWO', 'NEW', 'SEE', 'ALSO', 'MORE', 'MOST', 'SUCH', 'ONLY', 'OTHER', 'SAME',
+  'EACH', 'BOTH', 'EVERY', 'SOME', 'MANY', 'MUCH', 'VERY', 'WELL', 'JUST', 'LIKE', 'MAKE', 'MADE',
+  'GET', 'GOT', 'OUT', 'OFF', 'ONTO', 'UPON', 'THUS', 'THERE', 'HERE', 'ABOUT', 'AFTER', 'BEFORE',
+  'BETWEEN', 'DURING', 'WITHOUT', 'WITHIN', 'ACROSS', 'AROUND', 'BECAUSE', 'WHEREAS', 'HOWEVER',
+  'THEREFORE', 'ALTHOUGH', 'THROUGH', 'THROUGHOUT', 'INCLUDING', 'INCLUDE', 'INCLUDED', 'BASED',
+  'GIVEN', 'EXAMPLE', 'EXAMPLES', 'NOTE', 'NOTES', 'SOURCE', 'SOURCES', 'DATA', 'MODEL', 'MODELS',
+  'METHOD', 'METHODS', 'RESULT', 'RESULTS', 'FIGURE', 'FIG', 'TABLE', 'SECTION', 'CHAPTER',
+  'APPENDIX', 'REFERENCE', 'REFERENCES', 'BIBLIOGRAPHY', 'HTTP', 'HTTPS', 'WWW', 'PDF', 'HTML',
+  'URL', 'URI', 'DOI', 'ISBN', 'ISSN', 'ET', 'AL', 'VS', 'ETC', 'EG', 'IE', 'AI', 'ML',
+]);
+/** A parenthesised definition, in either order, with a mixed-case acronym allowed (Self-RAG). */
+const BRACKET_FULL_FIRST = /([A-Z][A-Za-z-]+(?:\s+[A-Za-z][A-Za-z0-9-]*){1,7})\s*[（(]\s*([A-Z][A-Za-z0-9]*(?:[-\/][A-Za-z0-9]+)*)\s*[）)]/gu;
+const BRACKET_ACRONYM_FIRST = /([A-Z][A-Za-z0-9]*(?:[-\/][A-Za-z0-9]+)*)\s*[（(]\s*([A-Z][A-Za-z-]+(?:\s+[A-Za-z][A-Za-z0-9-]*){1,7})\s*[）)]/gu;
+/** A reference list is evidence of a citation, not of the term being an entity. */
+const REFERENCE_HEADING = /^(?:references|bibliography|works cited|literature cited|参考文献|引用文献)(?:\s+\d+)?$/iu;
+
 const TITLE_LATIN = /[A-Za-z][A-Za-z0-9]*(?:(?:[._-])[A-Za-z0-9]+)*/gu;
 const TITLE_CJK = /[\u3400-\u9fff]+/gu;
 const TITLE_STOP = new Set(['the', 'and', 'of', 'for', 'to', 'in', 'on', 'with', 'a', 'an', 'de', 'la', 'le']);
@@ -465,15 +489,22 @@ function analysePages(pages: readonly PageView[], glossary: readonly GlossaryPai
   const firstLine = firstLineOf(pages);
 
   const index: DocFormIndex = new Map();
+  const pairs = new Map<string, Set<string>>();
   for (const page of pages) {
+    if (isReferencePage(page)) continue;
     for (const match of page.text.matchAll(IDENTIFIER_TOKEN)) {
       const token = match[0];
       if (!identifierCandidate(token)) continue;
       addForm(index, token, page.page, 1);
     }
+    for (const match of page.text.matchAll(TECH_TOKEN)) {
+      const token = match[0];
+      if (!techCandidate(token)) continue;
+      addForm(index, token, page.page, 1);
+    }
+    addBracketForms(index, pairs, page);
   }
 
-  const pairs = new Map<string, Set<string>>();
   addGlossaryForms(index, pairs, pages, glossary);
 
   return { sections, firstLine, forms: formsOf(index, pairs) };
@@ -484,6 +515,61 @@ function identifierCandidate(token: string): boolean {
   if (!DIGIT.test(token) || !LETTER.test(token)) return false;
   if (/^[0-9]/u.test(token)) return DIGIT_LED_MODEL.test(token);
   return !PAGE_REFERENCE.test(token);
+}
+
+/** A reference list is evidence of a citation, not of the term being an entity. */
+function isReferencePage(page: PageView): boolean {
+  const section = (page.section ?? '').replace(/\s+/gu, ' ').trim();
+  if (REFERENCE_HEADING.test(section)) return true;
+  const lines = page.text.split(/\r?\n/u).slice(0, 8);
+  return lines.some((line) => REFERENCE_HEADING.test(line.replace(/\s+/gu, ' ').trim()));
+}
+
+/** Uppercase and mixed-case names that are not digit-led identifiers. */
+function techCandidate(token: string): boolean {
+  if (token.length < 3 || token.length > 32) return false;
+  if (!LETTER.test(token) || !/[A-Z]/u.test(token)) return false;
+  if (TECH_STOP.has(token.toUpperCase())) return false;
+  return !identifierCandidate(token);
+}
+
+/** Add the two sides of a parenthesised definition as forms and as aliases. */
+function addBracketForms(index: DocFormIndex, pairs: Map<string, Set<string>>, page: PageView): void {
+  const text = page.text.replace(/\s+/gu, ' ');
+  for (const match of text.matchAll(BRACKET_FULL_FIRST)) {
+    addBracketPair(index, pairs, page.page, text, match[2] ?? '', match[1] ?? '');
+  }
+  for (const match of text.matchAll(BRACKET_ACRONYM_FIRST)) {
+    addBracketPair(index, pairs, page.page, text, match[1] ?? '', match[2] ?? '');
+  }
+}
+
+function addBracketPair(
+  index: DocFormIndex,
+  pairs: Map<string, Set<string>>,
+  page: number,
+  text: string,
+  acronym: string,
+  full: string,
+): void {
+  const short = acronym.trim();
+  const long = full.replace(/\s+/gu, ' ').trim();
+  if (!looksLikeAcronym(short) || long.length < 3 || long.length > 80) return;
+  if (long.split(/\s+/u).length < 2 || short.length >= long.length) return;
+  const shortCount = countOccurrences(text, short);
+  const longCount = countOccurrences(text, long);
+  if (shortCount === 0 || longCount === 0) return;
+  addForm(index, short, page, shortCount);
+  addForm(index, long, page, longCount);
+  attachPair(pairs, slugOf(short), long);
+  attachPair(pairs, slugOf(long), short);
+}
+
+function looksLikeAcronym(text: string): boolean {
+  const compact = text.replace(/[^\p{L}\p{N}]+/gu, '');
+  if (compact.length < 2 || compact.length > 24) return false;
+  if (!LETTER.test(text) || !/[A-Z]/u.test(text)) return false;
+  return !TECH_STOP.has(text.toUpperCase());
 }
 
 function addForm(index: DocFormIndex, form: string, page: number, count: number): void {
@@ -537,6 +623,7 @@ function addGlossaryForms(
       const perPage = new Map<number, number>();
       let total = 0;
       for (const page of pages) {
+        if (isReferencePage(page)) continue;
         const haystack = cjk ? page.text : page.text.toLowerCase();
         const count = countOccurrences(haystack, needle);
         if (count > 0) {

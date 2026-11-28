@@ -24,6 +24,31 @@ function makeVault(): string {
   return root;
 }
 
+test('kb_query widens a query with an alias from the vault map', async () => {
+  const root = makeVault();
+  try {
+    writeFileSync(
+      nodePath.join(root, '.wiki', 'index', 'map.json'),
+      JSON.stringify({
+        schema: 'dsh-aikb/map@1',
+        builtAt: '2026-01-01T00:00:00.000Z',
+        docs: [],
+        entities: [
+          { id: 'rag', label: 'RAG', aliases: ['retrieval augmented generation'], mentions: [] },
+        ],
+      }),
+      'utf8',
+    );
+    const tool = createKbQueryTool({ resolveRoot: () => root, notesLayerDefault: false });
+    const report = await tool.execute({ query: 'RAG', topK: 5 }, {});
+    assert.deepEqual(report.trace.expansions, [
+      { term: 'retrieval augmented generation', source: 'entity' },
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('kb_query searches notes by default and can opt out', async () => {
   const root = makeVault();
   try {

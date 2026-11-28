@@ -30,6 +30,36 @@
 
 ---
 
+## 2026-11-28 — 实体抽取只认零件号：AI 方法名进不了地图，引用页反而成了证据
+
+**提交** 本轮实体抽取与查询扩展。
+
+**现象.** 地图里查不到 `RAG`、`Self-RAG`、`GraphRAG`、`GPT-4`；`Retrieval-Augmented
+Generation (RAG)` 的长名只留下 `Augmented Generation`；参考文献页的 `RAG. arXiv:` 被算成
+一次正文提及；查询扩展一度把 `reflection tokens` 里的 `EN`、`ON`、`REF`、`ns` 当成别名。
+
+**根因.** 抽取只扫零件号形状的 `IDENTIFIER_TOKEN` 和 harvested glossary，没有大写缩写/驼峰/
+连字符技术名的入口；括号定义正则的全名部分用 `[A-Z][A-Za-z]+`，遇到 `Retrieval-Augmented`
+的连字符就停住，从后面的单词重新匹配；引用页没有语义过滤；别名匹配用 `includes`，短别名会
+命中别的单词内部。
+
+**修法.** 增加 `TECH_TOKEN`（缩写、`Self-RAG`/`GraphRAG` 这类混合词）与 `TECH_STOP`；括号
+定义两侧都允许连字符；按 section/前 8 行识别 References/Bibliography/参考文献并跳过整页；查询
+侧新增 `QueryEntity`，地图 label/alias 进入 `QueryOptions.entities`，合并 glossary 扩展并去重，
+总量上限 8，来源写入 `trace.expansions`；拉丁别名改用词边界匹配，CJK 才用子串。
+
+**验证.** `tests/vault-map.test.ts` 覆盖四种名称、括号别名和 References 排除；`tests/kb-query.test.ts`
+覆盖 `glossary`/`entity` 来源与 `reflection tokens` 不匹配短别名；工具级测试确认 map.json 的
+别名进入 trace。MyObsidian 重建：181 docs / 2824 entities / 22,429,356 B；`npm test`：400 pass /
+0 fail。语料事实：这些 AI 方法名只在笔记里，PDF 索引没有，所以书层查不到 `RAG`；笔记层可查
+`RAG`/`GraphRAG`/`GPT-4`，`Self-RAG` 在现有库里没有正文。
+
+**防线.** 地图测试必须同时断言「目标名存在」「括号长名完整」「References 页没有 mention」；
+查询扩展必须有短别名不匹配单词内部的回归用例；`trace.expansions` 让「为什么多了这些词」可查，
+而不是只看到命中变化。
+
+---
+
 ## 2026-11-28 — 文档计数与包内容脱节：链接在包里断，护栏在脚本外
 
 **提交** 本轮 docs/packaging。

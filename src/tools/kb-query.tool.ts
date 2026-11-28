@@ -8,11 +8,12 @@ import type { RerankEnvReport } from '../adapters/embeddings/rerank-env.js';
 import { emptyQueryReport, runQuery } from '../application/kb-query.js';
 import { ensureNoteVectors } from '../application/notes-vectors.js';
 import type { NoteVectors } from '../application/notes-layer.js';
-import type { QueryReport, VectorStore } from '../application/kb-query.js';
+import type { QueryEntity, QueryReport, VectorStore } from '../application/kb-query.js';
 import { GLOSSARY_PATH, expansionEntries, parseGlossary } from '../application/glossary-store.js';
 import { SYNONYMS_PATH, parseProfile } from '../application/vault-profile.js';
 import { venvFallbackInterpreter } from '../adapters/pdf/python-env.js';
 import { isExpandablePair } from '../domain/glossary.js';
+import { loadMap } from './kb-map.tool.js';
 import type { GlossaryEntry } from '../domain/glossary.js';
 import type { SchemaNode } from './definition.js';
 import { defineTool } from './definition.js';
@@ -50,6 +51,40 @@ export interface KbQueryArgs {
  * Bilingual pairs harvested while ingesting this vault. Read once per query: the file is a few
  * hundred KB at most, and a missing file simply means "no vocabulary learned yet".
  */
+interface EntityCacheEntry {
+  readonly key: string;
+  readonly entities: readonly QueryEntity[];
+}
+
+/**
+ * The map is tens of megabytes; parsing it once per query would cost more than the search. Parsed
+ * label/alias pairs are cached per vault and invalidated by the file's size and mtime, so a rebuild
+ * is picked up on the next query. Mentions are dropped here: the query only needs names.
+ */
+const ENTITY_CACHE = new Map<string, EntityCacheEntry>();
+
+async function loadQueryEntities(root: string): Promise<readonly QueryEntity[]> {
+  let key: string;
+  try {
+    const stat = statSync(nodePath.join(root, '.wiki', 'index', 'map.json'));
+    key = String(stat.size) + ':' + String(stat.mtimeMs);
+  } catch {
+    return [];
+  }
+  const cached = ENTITY_CACHE.get(root);
+  if (cached !== undefined && cached.key === key) return cached.entities;
+  const loaded = await loadMap(new NodeVaultFs(root));
+  const entities: QueryEntity[] = loaded.ok
+    ? loaded.map.entities.map((entity) => ({ label: entity.label, aliases: entity.aliases }))
+    : [];
+  ENTITY_CACHE.set(root, { key, entities });
+  if (ENTITY_CACHE.size > 8) {
+    const oldest = ENTITY_CACHE.keys().next().value;
+    if (oldest !== undefined && oldest !== root) ENTITY_CACHE.delete(oldest);
+  }
+  return entities;
+}
+
 function loadVaultGlossary(root: string): GlossaryEntry[] {
   try {
     const text = readFileSync(nodePath.join(root, ...GLOSSARY_PATH.split('/')), 'utf8');
@@ -200,6 +235,19 @@ const OUTPUT_SCHEMA: SchemaNode = {
             lexical: STAGE_SCHEMA,
             vector: STAGE_SCHEMA,
             rerank: STAGE_SCHEMA,
+          },
+        },
+        expansions: {
+          type: 'array',
+          description: 'Extra terms added to the widened lexical pass, with their source; absent when nothing was added.',
+          items: {
+            type: 'object',
+            required: true,
+            additionalProperties: false,
+            properties: {
+              term: { type: 'string', required: true },
+              source: { type: 'string', enum: ['glossary', 'entity'], required: true },
+            },
           },
         },
         noHitReason: {
@@ -437,6 +485,7 @@ export function createKbQueryTool(deps: KbQueryDeps) {
           .filter((text) => text !== '')
           .slice(0, 5);
         const vectors = deps.embedEnabled === false ? undefined : loadVectors(root);
+        const entities = await loadQueryEntities(root);
         const window = {
           // Learned pairs bridge a Chinese question to English books. Measured on 104 questions:
           // applying them to English queries cost a hit on the small English set, so the default
@@ -452,6 +501,7 @@ export function createKbQueryTool(deps: KbQueryDeps) {
           ...(useNotes ? { notesLayer: true, notesLimit: args.notesLimit ?? 3 } : { notesLayer: false }),
           ...noteWindow,
           ...(vectors === undefined ? {} : { vectors }),
+          ...(entities.length === 0 ? {} : { entities }),
         };
         // Reranking supersedes the vector tail slots: the cross-encoder compares the query with each
         // passage directly, so spending 1-2 s on a query embedding and then ignoring its hits is waste.

@@ -50,6 +50,8 @@ export interface QueryOptions {
   readonly hybridWeight?: number;
   /** Term pairs harvested from this vault books ('.wiki/index/glossary.json'). */
   readonly glossary?: readonly GlossaryEntry[];
+  /** Entity labels and aliases from the vault map; a query containing one form also searches the others. */
+  readonly entities?: readonly QueryEntity[];
   /** Return the whole page or section containing each hit; off by default to keep tokens low. */
   readonly expand?: 'none' | 'page' | 'section';
   readonly maxContextChars?: number;
@@ -120,6 +122,19 @@ export interface QueryStageTrace {
   readonly ms: number;
 }
 
+/** One label/alias family from the vault map; either side can widen a query. */
+export interface QueryEntity {
+  readonly label: string;
+  readonly aliases: readonly string[];
+}
+
+export type QueryExpansionSource = 'glossary' | 'entity';
+
+export interface QueryExpansion {
+  readonly term: string;
+  readonly source: QueryExpansionSource;
+}
+
 export interface QueryTrace {
   readonly query: string;
   readonly queries: number;
@@ -128,6 +143,8 @@ export interface QueryTrace {
     readonly vector: QueryStageTrace;
     readonly rerank: QueryStageTrace;
   };
+  /** Extra terms added to the widened lexical pass, with where they came from. */
+  readonly expansions?: readonly QueryExpansion[];
   /** Present only when the query returned no hits. */
   readonly noHitReason?: QueryNoHitReason;
   readonly elapsedMs: number;
@@ -680,6 +697,40 @@ function contextOf(snapshot: IndexSnapshot, item: IndexedChunk | undefined, expa
   return text.length > maxChars ? text.slice(0, maxChars) + '…' : text;
 }
 
+/**
+ * Entity forms that can widen a query. The map already merged acronyms, bracket definitions and
+ * spelling variants into one record, so a question naming any form can reach the others. Only
+ * forms absent from the query itself are added; a short numeric form (GPT-4) is kept because it
+ * is an entity name, not a datasheet part number.
+ */
+function mentionsForm(text: string, form: string): boolean {
+  const lower = text.toLowerCase();
+  const needle = form.toLowerCase();
+  // CJK has no spaces between words; a substring is the only usable boundary there.
+  if (/[\u3400-\u9fff]/.test(needle)) return lower.includes(needle);
+  // Latin forms need real word boundaries: "REF" must not match "reflection", "ns" not "tokens".
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  return new RegExp('(?<![a-z0-9])' + escaped + '(?![a-z0-9])', 'iu').test(lower);
+}
+
+function expandEntityQuery(queryText: string, entities: readonly QueryEntity[]): QueryExpansion[] {
+  const lower = queryText.toLowerCase();
+  const out: QueryExpansion[] = [];
+  const seen = new Set<string>();
+  for (const entity of entities) {
+    const forms = [entity.label, ...entity.aliases].map((form) => form.trim()).filter((form) => form.length >= 2);
+    if (!forms.some((form) => mentionsForm(queryText, form))) continue;
+    for (const form of forms) {
+      if (form.length < 3 || form.length > 80) continue;
+      const key = form.toLowerCase();
+      if (mentionsForm(queryText, form) || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ term: form, source: 'entity' });
+    }
+  }
+  return out;
+}
+
 export async function runQuery(fs: QueryFs, queryText: string, topK = 8, options: QueryOptions = {}): Promise<QueryReport> {
   const started = Date.now();
   if (!(await fs.exists(INDEX_CATALOG_PATH))) {
@@ -703,8 +754,23 @@ export async function runQuery(fs: QueryFs, queryText: string, topK = 8, options
     if (text !== '' && !variants.includes(text) && variants.length < 6) variants.push(text);
   }
   const searchPool = Math.max(topK * 8, 64);
-  const extra = expandQuery(queryText, options.glossary ?? []);
-  const expansion = extra.length === 0 ? undefined : { text: extra.join(' '), scale: 0.35 };
+  // Glossary pairs bridge languages; entity aliases bridge spellings. Both are added to the same
+  // widened lexical pass, so the cap is shared: past eight extra terms the question itself is lost.
+  const expansions: QueryExpansion[] = [];
+  const seenExpansions = new Set<string>();
+  const addExpansion = (term: string, source: QueryExpansionSource): void => {
+    const text = term.trim();
+    if (text.length < 2 || expansions.length >= 8) return;
+    const key = text.toLowerCase();
+    if (seenExpansions.has(key) || queryText.toLowerCase().includes(key)) return;
+    seenExpansions.add(key);
+    expansions.push({ term: text, source });
+  };
+  for (const term of expandQuery(queryText, options.glossary ?? [])) addExpansion(term, 'glossary');
+  for (const item of expandEntityQuery(queryText, options.entities ?? [])) addExpansion(item.term, item.source);
+  const expansion = expansions.length === 0
+    ? undefined
+    : { text: expansions.map((item) => item.term).join(' '), scale: 0.35 };
 
   const rankFor = (text: string, widen: boolean): Bm25Hit[] => {
     // A user who names a device ("ADA4505", "MG996R") means that datasheet; those tokens also sit
@@ -965,6 +1031,7 @@ export async function runQuery(fs: QueryFs, queryText: string, topK = 8, options
       vector: { ran: vectorStage, candidates: vectorHits.length, ms: vectorMs },
       rerank: { ran: rerank !== undefined, candidates: rerankCandidates, ms: rerankMs },
     },
+    ...(expansions.length === 0 ? {} : { expansions }),
     ...(noHitReason === undefined ? {} : { noHitReason }),
     elapsedMs,
   };
