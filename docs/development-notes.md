@@ -16,7 +16,7 @@
 
 ---
 
-## 速查：反复出现的六种模式
+## 速查：反复出现的七种模式
 
 | 模式 | 典型症状 | 硬规则 |
 | --- | --- | --- |
@@ -26,6 +26,7 @@
 | 派生状态只写一次 | 标成 stale / failed 后再也回不来 | 派生状态必须能由原始证据重算，并测双向转换 |
 | 缓存键漏输入 | 文件换了，查询还是旧内容 | key 必须列全影响输出的输入：path、size、mtime、版本、选项 |
 | 默认值多处复制 | 改了配置默认值，工具/设置页还是旧行为 | 默认值只定义一次，其余引用；变更时按清单核对五处 |
+| 跨边界形态被当成一种 | schema / undefined / Windows 路径 / URL 在边界处失真 | 每个边界一个投影函数；用宿主的真实输入做契约测试 |
 
 ---
 
@@ -79,6 +80,9 @@ kb_doctor 也显示 missingVectors: 0。按旧报告会去重建这两万七千�
   不允许一个字段同时承担两种含义。
 - 测试矩阵必须包含「有库存、没有本次路径」这一格；只测「有 queryVector」会漏掉整个 bug。
 - 维护提示按状态表决定，不按「只要不是 ready 就重建」的单一条件。
+
+**同类复发.** 当天上午 d497f85 的就绪检查也把「空 toolchainDir 用默认值」报成缺失，见下方
+2026-11-28 就绪条目。同一个模式：报告值不是从解析后的真实状态算的。
 
 ---
 
@@ -240,6 +244,174 @@ notesLayer 默认值同时出现在 config DEFAULTS、settings API、工具描�
 - 默认值只在一处定义，其余引用；改默认值时按五处清单核对：config DEFAULTS、settings API、
   工具 schema/描述、文档、测试。
 - 新默认值必须有「默认 / 显式关闭 / 显式开启」三态测试。
+
+**复发.** 8ef83f3（2026-11-15）已经修过书索引的同类问题：缓存只比 sha256/path/chunk id，
+重 OCR 不改 id 就复用旧 postings。笔记层又换成「文件数 + 最新 mtime」这种代理键，说明当时
+没把「缓存键必须是内容指纹」写成规则。见下方 2026-11-15 条目。
+
+## 2026-11-28 — 就绪检查：空 toolchainDir 是默认值，不是缺失
+
+**提交** d497f85。
+
+**现象.** 设置页把 toolchainDir 的 placeholder 显示为默认的 ~/.dsh-aikb/toolchain，但同一页的
+readiness 又报 toolchainDir 缺失；一个本来健康的安装在设置页看起来「还没配完」。
+
+**根因.** readiness 直接检查原始字符串 config.toolchainDir === ""，没有看解析后的默认值。
+空字符串在这里有两个含义：「用户没填，走默认」和「确实没有」；代码只取了后者。
+
+**修法.** readiness 不再把 toolchainDir 当缺失，首跑门禁只要求 vaults / activeVault 与 packDir；
+注释明确空值代表默认根。测试补断言 KB_CONFIG 指向临时目录，防止 env 泄漏时写到开发者真实配置。
+
+**验证.** tests/config-store.test.ts、tests/settings-api.test.ts 通过；健康默认配置的 readiness 为空。
+
+**防线.**
+
+- 报告「缺什么」必须基于解析后的有效配置，不是原始字符串。
+- 空值的语义要写清：是默认、是禁用，还是缺失；三者不能共用一个 ""。
+- 测试启动时先断言配置文件路径在临时目录，避免「测试写真实配置」这种隐性副作用。
+
+**复发.** 当天晚上 library 又把「本次未用」报成「库存为 0」，见顶部条目；同一个模式：
+报告值不是从真实状态算出来的。
+
+---
+
+## 2026-11-20 — inbox 三种东西被当成一种：队列、草稿、已编译/已提升
+
+**提交** 8560aa0、23bfb00、03a98f1（同一天三次修同一块）。
+
+**现象.** 收件箱把 inbox/links、inbox/review 里的机器队列表列成草稿；编译后队列也出现在
+「已编译」；再点编译像没反应；查看已编译草稿报 ENOENT（去找 inbox/inbox/_compiled/...）；
+已提升的草稿仍留在列表里。
+
+**根因.** 「这是什么」全靠「在 inbox 下且是 .md」推断：
+
+1. listDrafts 遍历整个 inbox，没有排除插件自己的顶层目录 _compiled / links / review，
+   机器队列因此被当成可编译草稿。
+2. 编译列表是 vault-relative（inbox/_compiled/...），草稿读取器是 inbox-relative；
+   两套路径方言直接拼接，就变成 inbox/inbox/_compiled/...。
+3. 「是否还需要编译/提升」看目录成员关系，不看 compiledHash 和 promote 的结果，
+   所以已编译、已提升的条目还留在待办列表里。
+
+**修法.**
+
+- kb-compile 导出 QUEUE_DIRS = ["links", "review"]，isDraft 拒绝顶层队列目录；
+  inbox-fs 在顶层跳过 _compiled / links / review，但保留嵌套的 notes/links（那不是保留目录）。
+- UI 的 /api/draft 先剥掉前导 inbox/；/api/drafts 隐藏 compiledHash 已与内容一致的草稿；
+  编译后直接选中输出。
+- 已提升的草稿从列表隐藏，不再要求用户自己判断「这份是不是已经提升过」。
+
+**验证.** tests/compile.test.ts 新增回归：顶层队列不算草稿，嵌套 notes/links 仍算；
+UI 侧三处改动分别见 8560aa0 / 23bfb00 / 03a98f1 的 diff，本轮回填没有重新做人工 UI 回归。
+
+**防线.**
+
+- 每类产物一个分类器（draft / queue / compiled / promoted），不要用「在哪个目录」代替类型。
+- 跨 API 的路径先归一化方言：inbox-relative 与 vault-relative 只能有一个入口。
+- 「还需不需要处理」用内容哈希或显式标记，不用列表成员关系。
+
+---
+
+## 2026-11-16 — Windows 路径：文件系统路径、ESM URL、比较字符串是三种东西
+
+**提交** e8a36ff、21b00d7。
+
+**现象.** 面板里点任何笔记都 404；UI server 启动时面板一直空白，日志里只有一行
+ERR_UNSUPPORTED_ESM_URL_SCHEME。
+
+**根因.** 两处都把「路径字符串」当成了一种东西：
+
+1. notePath() 用 join(vault, relative) 得到反斜杠路径，却拿它和正斜杠的 vault 字符串做
+   startsWith；所有 /api/note、/api/links 都被判成越界，直接 404。
+2. 动态 import(script) 直接传 D:\... 文件系统路径；ESM loader 只接受 file:// URL，
+   抛出的错误又被外层 catch 吞掉，服务没起来，面板只能一直空白。
+
+**修法.**
+
+- notePath() 两边都 resolve，前缀检查用 root + sep，不再比较原始字符串。
+- 动态 import 改为 import(pathToFileURL(script).href)。
+- 端口统一到 7331，旧 7317 的残留进程不再干扰；kill 脚本同步补 7331。
+
+**验证.** 7331 上真实笔记读取 570 字符，/api/links 返回 ok；探针调用 apply 后服务绑定 7341，
+/api/notes 返回 543 条。
+
+**防线.**
+
+- 路径在边界处转换：文件系统用 resolve/sep，ESM 用 pathToFileURL().href，HTTP 用 URL。
+- 比较路径前先 resolve 两边；不要拿拼接结果和原始配置字符串比前缀。
+- 启动失败不能只 log；必须有可见状态，否则「空白面板」会把根因藏起来。
+- 测试覆盖盘符、反斜杠、空格和中文路径。
+
+---
+
+## 2026-11-15 — 索引缓存：内容变了，键没变
+
+**提交** 8ef83f3；2026-11-28 在笔记层复发（de8f29f）。
+
+**现象.** 重新 OCR 或更换解析器之后，chunk id 没变，kb_query 仍然命中旧 postings；
+缓存文件看起来有效，查询结果却对应旧文本。
+
+**根因.** 缓存只比较 sha256 / path / chunk ids / counts。sha256 是原文件的哈希，不是抽出来的
+文本的哈希；重 OCR 改了 text 但 chunk id 不变，所有比较都相等，旧缓存就被当成有效。
+
+**修法.**
+
+- SearchCacheSource 增加 textHash = sha256(每个 chunk 的 id + text，按 build 顺序)。
+- 精确恢复与 append 前缀两条缓存路径都比 textHash。
+- FORMAT_VERSION 从 1 升到 2，让已有缓存重建一次，避免旧格式被误读。
+- 重 OCR 实验只记录在 README，没有全量采用（300 dpi 修了错字，但没改善词覆盖）。
+
+**验证.** tests/retrieval.test.ts 新增「同 id、不同 text 必须重建」用例；README 记录了
+300 dpi 重 OCR 实验的结果（修错字但不改善词覆盖，未全量采用）。
+
+**防线.**
+
+- 缓存键必须来自「真正被缓存的那份内容」，不是上一层文件的哈希、数量或最新时间。
+- 缓存格式变更必须升版本号，并允许旧缓存一次性失效。
+- 测试必须构造「id 不变、内容变」这种最容易被代理键漏掉的形状。
+
+**复发.** 2026-11-28 笔记层又用「文件数 + 最新 mtime」当键，见顶部 de8f29f 条目；
+说明当时只修了书索引，没有把「缓存键 = 内容指纹」变成通用规则。
+
+---
+
+## 2026-11-14 — 宿主契约：把作者侧对象直接递给宿主
+
+**提交** 464ce8c、fa3d364、250bee3（同一天三次翻车，缺的是同一层适配）。
+
+**现象.** 插件初版在宿主里有三种坏法：
+
+1. apply() 抛 tools service unavailable，整包不加载；
+2. 工具注册被宿主的 schema 校验拒绝，模型拿到的 parameters 也不是一个 object schema；
+3. 工具输出里有显式 undefined 的键，JSON 序列化会把它丢掉，宿主按「必须无损」拒收。
+
+**根因.** 没有适配层，把内部结构直接交给宿主：
+
+- 宿主在 apply 前不保证 tools 服务就绪；插件没有声明 inject: ["tools"]，也没有在 apply 里
+  先检查 ctx.tools，异常直接把整个包带下去。
+- 作者 schema 用 per-property required: true 和裸 property map；宿主只接受 raw JSON Schema
+  子集，required 必须是父对象的数组，parameters 必须整体是 object schema，模型会原样读到它。
+- 返回值里显式 undefined 的键在 JSON 里不存在，宿主对结果做 JSON round-trip 时
+  不再 deep-equal，于是以「value is not lossless JSON」拒收。
+
+**修法.**
+
+- src/index.ts 声明 inject: ["tools"]，apply 入口检查 ctx.tools；启动过程写
+  .kb/logs/boot.log，记录 apply 进入、注册成功或失败原因（best-effort，写日志失败不影响加载）。
+- src/tools/definition.ts 增加 toRawSchema / toRawParameters / toRegisteredTool / registerTool：
+  把 required: true 收成父级 required 数组，把 parameters 编译成 raw object schema，
+  output.schema 同样编译；所有工具统一走 registerTool。
+- 250bee3 在输出边界剥离 undefined 键，kb_query 的 section 真正变成可选；
+  tests/lossless.test.ts 锁住无损语义。
+
+**验证.** tests/schema.test.ts 覆盖 raw schema 投影（54 行），tests/lossless.test.ts 覆盖
+undefined 与可选字段（20 行）；启动日志会记录四个工具名与失败原因（.kb/logs/boot.log）。
+
+**防线.**
+
+- 任何跨边界对象都要有投影函数（registerTool），不允许把内部 schema / 返回值直接递给宿主。
+- 契约测试用宿主接受的 raw schema 子集，不要只做到「自己的类型自洽」。
+- 可选字段不能进 required；undefined 键在边界剥离，不能靠 JSON.stringify 的默认行为。
+- 插件声明 inject，不假设服务在 apply 时已就绪；启动失败要留下可读的 boot 日志。
 
 ---
 
