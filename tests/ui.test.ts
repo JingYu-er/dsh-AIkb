@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Script } from 'node:vm';
+import { runInNewContext, Script } from 'node:vm';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 
@@ -24,6 +24,128 @@ test('the page script parses and every byId key it uses is registered', () => {
   const used = new Set([...code.matchAll(/byId\.([A-Za-z0-9_-]+)/g)].map((m) => m[1]));
   const missing = [...used].filter((id) => !registered.has(id));
   assert.deepEqual(missing, [], 'byId keys used without being registered: ' + missing.join(', '));
+});
+
+test('the client panel loads and renders without a browser', async () => {
+  const captured: { factory?: (require: (id: string) => unknown) => any } = {};
+  const sandbox: Record<string, unknown> = {
+    window: { __ModuleLoader__: { load: (definition: any) => { captured.factory = definition.factory; } } },
+    console,
+  };
+  runInNewContext(readFileSync(join(root, 'client/kb-panel.js'), 'utf8'), sandbox);
+  assert.equal(typeof captured.factory, 'function', 'the client bundle must register a factory');
+
+  const states: unknown[] = [];
+  const effectSlots: { deps?: readonly unknown[] }[] = [];
+  let cursor = 0;
+  let pendingEffects: (() => void | (() => void))[] = [];
+
+  const escapeText = (value: string): string => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const escapeAttr = (value: string): string => escapeText(value).replace(/"/g, '&quot;');
+
+  const fakeReact: any = {
+    createElement: (type: any, props?: any, ...children: any[]) => ({ type, props: props || {}, children }),
+    useState(initial: any) {
+      const index = cursor++;
+      if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial;
+      const set = (next: any) => {
+        const value = typeof next === 'function' ? next(states[index]) : next;
+        if (!Object.is(value, states[index])) states[index] = value;
+      };
+      return [states[index], set];
+    },
+    useEffect(effect: () => void | (() => void), deps?: readonly unknown[]) {
+      const index = cursor++;
+      const previous = effectSlots[index];
+      const changed = previous === undefined || deps === undefined || previous.deps === undefined
+        || deps.length !== previous.deps.length
+        || deps.some((value, i) => !Object.is(value, previous.deps?.[i]));
+      if (changed) {
+        effectSlots[index] = { deps };
+        pendingEffects.push(effect);
+      }
+    },
+  };
+
+  const renderNode = (node: any): string => {
+    if (node === null || node === undefined || node === false || node === true) return '';
+    if (typeof node === 'string' || typeof node === 'number') return escapeText(String(node));
+    if (Array.isArray(node)) return node.map(renderNode).join('');
+    if (typeof node.type === 'function') return renderNode(node.type(node.props));
+    const attributes = Object.entries(node.props || {})
+      .filter(([key, value]) => key !== 'children' && key !== 'style' && key !== 'key'
+        && typeof value !== 'function'
+        && (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'))
+      .map(([key, value]) => value === false ? '' : ' ' + key + '="' + escapeAttr(String(value)) + '"')
+      .join('');
+    return '<' + node.type + attributes + '>' + (node.children as any[]).map(renderNode).join('') + '</' + node.type + '>';
+  };
+
+  const renderWithHooks = async (component: any): Promise<string> => {
+    let html = '';
+    for (let round = 0; round < 6; round++) {
+      cursor = 0;
+      pendingEffects = [];
+      html = renderNode(fakeReact.createElement(component, {}));
+      const effects = pendingEffects.slice();
+      if (effects.length === 0) break;
+      for (const effect of effects) effect();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+    return html;
+  };
+
+  const response = (body: any, status = 200) => Promise.resolve({ status, ok: status === 200, json: async () => body });
+  sandbox.fetch = async (input: any) => {
+    const url = String(input);
+    if (url.endsWith('/config')) {
+      return response({
+        ok: true,
+        revision: 'r1',
+        configPath: 'D:/cfg.json',
+        activeVault: 'v1',
+        vaults: [{ id: 'v1', name: 'Test', dir: 'D:/test', exists: true, active: true }],
+        config: {
+          packDir: '', toolchainDir: '', promoteDir: '', allowWrites: true,
+          ocrEnabled: false, embedEnabled: true, embedOnIngest: true,
+          rerankEnabled: false, notesLayer: true, ocrWorkers: 4,
+        },
+        missing: [],
+      });
+    }
+    if (url.includes('/schema')) return response({ ok: true, exists: false, template: '# 库约定', allowWrites: true });
+    if (url.endsWith('/feedback')) return response({ ok: true, rows: [] });
+    return response({ ok: false, error: { message: 'unexpected request' } }, 404);
+  };
+
+  const mod = captured.factory!((id: string) => {
+    if (id === 'react') return fakeReact;
+    throw new Error('unexpected require: ' + id);
+  });
+  assert.equal(mod.name, 'dsh-aikb');
+  assert.deepEqual(Array.from(mod.inject), ['slots']);
+
+  const registered: { meta: any; component: any }[] = [];
+  mod.apply({
+    slots: {
+      inject: (_name: string, callback: () => unknown) => callback(),
+      register: (meta: any, component: any) => { registered.push({ meta, component }); return meta; },
+    },
+  });
+  assert.deepEqual(registered.map((entry) => entry.meta.id), ['dsh-aikb', 'dsh-aikb-settings']);
+  assert.deepEqual(registered.map((entry) => entry.meta.name), ['conversation.view', 'settings.section']);
+
+  const page = renderNode(fakeReact.createElement(registered[0]!.component, {}));
+  assert.match(page, /<iframe/);
+  assert.match(page, /http:\/\/127\.0\.0\.1:7341\//);
+  assert.match(page, /title="dsh-AIkb"/);
+
+  const settings = await renderWithHooks(registered[1]!.component);
+  assert.match(settings, /知识库/);
+  assert.match(settings, /允许写入/);
+  assert.match(settings, /同时检索笔记/);
+  assert.match(settings, /D:\/test/);
+  assert.match(settings, /D:\/cfg\.json/);
 });
 
 const vault = mkdtempSync(join(tmpdir(), 'dsh-aikb-ui-'));

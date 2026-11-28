@@ -34,7 +34,7 @@
 
 **提交** 本轮 docs/packaging。
 
-**现象.** README 还写 387 unit tests（实际 395）；Design 段链到 `docs/NOTES.md` 与
+**现象.** README 还写 387 unit tests（实际 396）；Design 段链到 `docs/NOTES.md` 与
 `docs/development-notes.md`，但 `package.json` 的 `files` 只收了三个 docs，npm 包里的这两个链接是断的；
 没有任何脚本检查包体，`files` 漏打或多打都只能靠人看；`HANDOFF.md` 还停在 0.1.0 / `74b5310`。
 
@@ -43,10 +43,10 @@
 
 **修法.** 新增 `docs/reading-guide.md`（只放计数）与 `scripts/pack-size.mjs`（压缩 ≤ 1.5 MB、
 解包 ≤ 5 MB、文件 ≤ 600）；`package.json` 的 `files` 改为收整个 `docs/`，scripts 加 `test:pack` / `test:size`；
-README 计数改 395，`kb_query` 口径补上笔记层默认检索与 `library.vectorUsed`；旧 HANDOFF 归档，当前状态重写。
+README 计数改 396，`kb_query` 口径补上笔记层默认检索与 `library.vectorUsed`；旧 HANDOFF 归档，当前状态重写。
 
 **验证.** `npm run test:size`：402 files、516,192 B 压缩、2,222,324 B 解包，exit 0；
-`npm test`：395 pass / 0 fail；`npm pack --dry-run --json` 可解析。
+`npm test`：396 pass / 0 fail；`npm pack --dry-run --json` 可解析。
 
 **防线.** 每次改文档或打包跑 `npm run test:size`；`docs/reading-guide.md` 的数字必须与 `npm test` /
 `npm run test:size` 输出对齐；新增 README 链接时先检查 `package.json` 的 `files` 是否覆盖目标。

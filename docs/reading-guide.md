@@ -8,7 +8,7 @@
 | 工具 | 21 | `src/tools/*.tool.ts` |
 | 测试文件 | 49 | `tests/*.test.ts` |
 | 套件 | 27 | `npm test` |
-| 通过 / 失败 | 395 / 0 | `npm test` |
+| 通过 / 失败 | 396 / 0 | `npm test` |
 | 客户端 | 425 行 | `client/kb-panel.js` |
 | 宿主 HTTP 路由 | 0 | `src/`（面板走 iframe `:7341`） |
 | 独立 UI server 路由 | 38 | `scripts/kb-ui.mjs` |
