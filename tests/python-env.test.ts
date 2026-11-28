@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as nodePath from 'node:path';
 import { test } from 'node:test';
-import { ensurePythonEnv, defaultVenvPath, venvPythonPath } from '../src/adapters/pdf/python-env.js';
+import { ensurePythonEnv, defaultVenvPath, venvFallbackInterpreter, venvPythonPath } from '../src/adapters/pdf/python-env.js';
 import type { CommandOutcome, CommandRunner } from '../src/adapters/pdf/python-env.js';
 
 const okOutcome = (stdout: string, stderr = ''): CommandOutcome => ({ code: 0, stdout, stderr });
@@ -29,6 +32,33 @@ function fakeRuntime(initial: { installed: boolean; venvExists: boolean }) {
   };
   return { run, calls, state };
 }
+
+test('a venv offers its base interpreter as a write-capable fallback', () => {
+  const root = mkdtempSync(nodePath.join(tmpdir(), 'dsh-aikb-venv-'));
+  try {
+    const venv = nodePath.join(root, 'venv');
+    mkdirSync(nodePath.join(venv, 'Lib', 'site-packages'), { recursive: true });
+    mkdirSync(nodePath.join(venv, 'bin'), { recursive: true });
+    mkdirSync(nodePath.join(venv, 'Scripts'), { recursive: true });
+    const python = venvPythonPath(venv);
+    writeFileSync(python, '');
+    const baseDir = nodePath.join(root, 'base');
+    mkdirSync(baseDir, { recursive: true });
+    const basePython = nodePath.join(baseDir, process.platform === 'win32' ? 'python.exe' : 'python3');
+    writeFileSync(basePython, '');
+    writeFileSync(nodePath.join(venv, 'pyvenv.cfg'), 'home = ' + baseDir + '\nversion = 3.13.1\n');
+    const fallback = venvFallbackInterpreter(python);
+    assert.ok(fallback !== undefined);
+    assert.equal(nodePath.resolve(fallback.pythonPath), nodePath.resolve(basePython));
+    assert.match(fallback.sitePackages, /site-packages$/u);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a plain interpreter has no fallback', () => {
+  assert.equal(venvFallbackInterpreter('C:/Python/python.exe'), undefined);
+});
 
 test('probe finds an existing working venv without installing', async () => {
   const venv = defaultVenvPath('C:/ws');

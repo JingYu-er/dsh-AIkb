@@ -3,6 +3,7 @@ import * as nodePath from 'node:path';
 import { embedChunkFiles } from '../adapters/embeddings/embedding.js';
 import type { EmbeddingEnvReport } from '../adapters/embeddings/embedding-env.js';
 import { NodeVaultFs } from '../adapters/fs/node-vault-fs.js';
+import { venvFallbackInterpreter } from '../adapters/pdf/python-env.js';
 import { planEmbedding } from '../application/kb-embed.js';
 import type { EmbedReport, EmbeddableSource } from '../application/kb-embed.js';
 import { chunkFileOf, INDEX_CATALOG_PATH } from '../application/kb-ingest.js';
@@ -101,11 +102,13 @@ export async function runEmbedPass(deps: EmbedRunnerDeps, args: EmbedRunArgs): P
         metaPath: nodePath.join(staging, source.sha256 + '.json'),
       });
     }
+    const fallback = venvFallbackInterpreter(env.pythonPath);
     const reports = await embedChunkFiles({
       pythonPath: env.pythonPath,
       workspaceRoot: deps.workspaceRoot(),
       modelDir: env.modelDir,
       jobs,
+      ...(fallback === undefined ? {} : { fallback }),
     });
     const byChunks = new Map(todo.map((source) => [source.sha256, source] as const));
     const moveErrors = new Map<string, string>();

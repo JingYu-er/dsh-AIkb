@@ -1,9 +1,44 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as nodePath from 'node:path';
+import { embedChunkFiles } from '../src/adapters/embeddings/embedding.js';
+import type { CommandOutcome, CommandRunner } from '../src/adapters/pdf/python-env.js';
 import { planEmbedding } from '../src/application/kb-embed.js';
 import { runQuery } from '../src/application/kb-query.js';
 import type { QueryFs, VectorStore } from '../src/application/kb-query.js';
 import { INDEX_CATALOG_PATH, chunkFileOf } from '../src/application/kb-ingest.js';
+
+test('a denied write retries with the venv base interpreter', async () => {
+  const workspace = mkdtempSync(nodePath.join(tmpdir(), 'dsh-aikb-embed-'));
+  try {
+    const calls: { command: string; env: NodeJS.ProcessEnv }[] = [];
+    const run: CommandRunner = async (command, _args, options): Promise<CommandOutcome> => {
+      calls.push({ command, env: options.env });
+      if (calls.length === 1) {
+        return { code: 1, stdout: '', stderr: "PermissionError: [Errno 13] Permission denied: 'staging/a.vec'" };
+      }
+      return { code: 0, stdout: JSON.stringify({ ok: true, count: 3, dims: 8, seconds: 0.1, chunks: '/v/c.jsonl' }) + '\n', stderr: '' };
+    };
+    const reports = await embedChunkFiles(
+      {
+        pythonPath: 'C:/ws/.kb/venv/Scripts/python.exe',
+        workspaceRoot: workspace,
+        modelDir: 'C:/ws/.kb/models/e5',
+        jobs: [{ chunksPath: '/v/c.jsonl', outPath: '/t/a.vec', metaPath: '/t/a.json' }],
+        fallback: { pythonPath: 'C:/Python/python.exe', sitePackages: 'C:/ws/.kb/venv/Lib/site-packages' },
+      },
+      run,
+    );
+    assert.equal(reports[0]?.ok, true);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]?.command, 'C:/Python/python.exe');
+    assert.match(calls[1]?.env.PYTHONPATH ?? '', /Lib[\\/]site-packages$/u);
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
 
 const sources = [
   { sha256: 'a', path: 'book-a.pdf', chunks: 10 },

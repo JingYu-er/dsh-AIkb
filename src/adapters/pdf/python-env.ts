@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import * as nodePath from 'node:path';
 
 /** Where the interpreter that can import PyMuPDF came from. */
@@ -93,6 +93,69 @@ export function venvPythonPath(venvPath: string): string {
 
 export function defaultVenvPath(workspaceRoot: string): string {
   return nodePath.join(nodePath.resolve(workspaceRoot), '.kb', 'venv');
+}
+
+/** A second interpreter that can write where the venv one is not allowed to. */
+export interface InterpreterFallback {
+  readonly pythonPath: string;
+  /** Absolute directory to put on PYTHONPATH so the venv's packages keep resolving. */
+  readonly sitePackages: string;
+}
+
+/**
+ * Windows gives every process an integrity label, and a low-label process may read but never
+ * write medium-label files. A venv created by an installer that ran low inherits that label,
+ * so the plugin can index a vault it cannot then write vectors into. The base interpreter the
+ * venv was built from stays medium; pairing it with the venv's site-packages restores writes
+ * without reinstalling anything or downloading a second copy of the models.
+ *
+ * Returns undefined when the interpreter is not a venv, or the base interpreter is gone.
+ */
+export function venvFallbackInterpreter(pythonPath: string): InterpreterFallback | undefined {
+  const venvRoot = nodePath.dirname(nodePath.dirname(pythonPath));
+  const configPath = nodePath.join(venvRoot, 'pyvenv.cfg');
+  if (!existsSync(configPath)) return undefined;
+  let home = '';
+  let executable = '';
+  try {
+    for (const line of readFileSync(configPath, 'utf8').split(/\r?\n/)) {
+      const match = /^\s*(home|executable)\s*=\s*(.+?)\s*$/u.exec(line);
+      if (match === null) continue;
+      if (match[1] === 'home') home = match[2] ?? '';
+      if (match[1] === 'executable') executable = match[2] ?? '';
+    }
+  } catch {
+    return undefined;
+  }
+  const candidates = [
+    executable,
+    home === '' ? '' : nodePath.join(home, process.platform === 'win32' ? 'python.exe' : 'python3'),
+    home === '' ? '' : nodePath.join(home, process.platform === 'win32' ? 'python.exe' : 'python'),
+  ].filter((candidate) => candidate !== '');
+  const base = candidates.find((candidate) => existsSync(candidate) && nodePath.resolve(candidate) !== nodePath.resolve(pythonPath));
+  if (base === undefined) return undefined;
+  const sitePackages = findSitePackages(venvRoot);
+  if (sitePackages === undefined) return undefined;
+  return { pythonPath: base, sitePackages };
+}
+
+function findSitePackages(venvRoot: string): string | undefined {
+  const direct = nodePath.join(venvRoot, 'Lib', 'site-packages');
+  if (existsSync(direct)) return direct;
+  const lib = nodePath.join(venvRoot, 'lib');
+  let names: string[] = [];
+  try {
+    names = readdirSync(lib);
+  } catch {
+    return undefined;
+  }
+  for (const name of names) {
+    if (!name.startsWith('python')) continue;
+    const candidate = nodePath.join(lib, name, 'site-packages');
+    if (existsSync(candidate)) return candidate;
+  }
+  const fallback = nodePath.join(lib, 'site-packages');
+  return existsSync(fallback) ? fallback : undefined;
 }
 
 /**

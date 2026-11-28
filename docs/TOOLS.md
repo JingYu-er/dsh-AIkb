@@ -442,9 +442,11 @@ JSON line per book, so a failure on one book leaves the others committed.
 
 Vectors live in `.wiki/index/vectors/<sha256>.vec` (raw float32, L2-normalised)
 with a `<sha256>.json` sidecar (`model`, `dims`, `count`, `ids`, `embeddedAt`).
-Writes only inside `.wiki/index/vectors/`; the venv interpreter is denied writes
-inside the vault, so Python stages into `<workspaceRoot>/temp/embed/staging` and
-the plugin moves the finished files in.
+Writes only inside `.wiki/index/vectors/`; a low-integrity venv interpreter can be
+denied writes inside the vault, so Python stages into `<workspaceRoot>/temp/embed/staging`
+and the plugin moves the finished files in. If even staging is denied (Windows
+integrity label below the workspace), the pass retries once with the base
+interpreter the venv was built from, with the venv's site-packages on `PYTHONPATH`.
 
 Cost on a 16-core box: ~7 chunks/s on 12 threads, so a 23k-chunk vault takes
 about an hour once; query embedding adds ~1–2 s (model load) to a search.
