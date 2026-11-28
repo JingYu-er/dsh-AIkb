@@ -161,30 +161,42 @@ window.__ModuleLoader__.load({
         return v ? v.dir : '';
       };
 
-      var save = function () {
-        if (!draft) return Promise.resolve();
-        var vaults = draft.vaults
+      var save = function (source) {
+        var d = source || draft;
+        if (!d) return Promise.resolve();
+        var vaults = d.vaults
           .filter(function (v) { return v && (v.name || v.dir); })
           .map(function (v) { return { id: v.id || slugId(v.name || v.dir), name: v.name || v.dir, dir: v.dir }; });
         if (!vaults.length) { say('至少配置一个知识库。', 'err'); return Promise.resolve(); }
         var body = {
           patch: {
             vaults: vaults,
-            activeVault: vaults[Math.min(draft.activeIndex, vaults.length - 1)].id,
-            packDir: draft.packDir.trim(),
-            toolchainDir: draft.toolchainDir.trim(),
-            promoteDir: draft.promoteDir.trim(),
-            allowWrites: draft.allowWrites,
-            ocrEnabled: draft.ocrEnabled,
-            embedEnabled: draft.embedEnabled,
-            embedOnIngest: draft.embedOnIngest,
-            rerankEnabled: draft.rerankEnabled,
-            ocrWorkers: draft.ocrWorkers,
+            activeVault: vaults[Math.min(d.activeIndex, vaults.length - 1)].id,
+            packDir: d.packDir.trim(),
+            toolchainDir: d.toolchainDir.trim(),
+            promoteDir: d.promoteDir.trim(),
+            allowWrites: d.allowWrites,
+            ocrEnabled: d.ocrEnabled,
+            embedEnabled: d.embedEnabled,
+            embedOnIngest: d.embedOnIngest,
+            rerankEnabled: d.rerankEnabled,
+            ocrWorkers: d.ocrWorkers,
           },
           expectRevision: rev,
         };
         setBusy(true);
-        return post('/config', body).then(function (res) {
+        var send = function (revision, retried) {
+          return post('/config', Object.assign({}, body, { expectRevision: revision })).then(function (res) {
+            if (res.status === 409 && !retried) {
+              return fetch(API + '/config').then(readJson).then(function (fresh) {
+                if (fresh.status === 200 && fresh.body.ok) return send(fresh.body.revision, true);
+                return res;
+              });
+            }
+            return res;
+          });
+        };
+        return send(rev, false).then(function (res) {
           if (res.status === 200 && res.body.ok) {
             adopt(res.body);
             say('已保存（revision ' + (res.body.revision || '') + '）。', 'ok');
@@ -284,7 +296,12 @@ window.__ModuleLoader__.load({
           React.createElement('span', { style: LABEL }, label),
           React.createElement('input', {
             type: 'checkbox', checked: !!draft[key],
-            onChange: function (e) { patchDraft(key, e.target.checked); },
+            onChange: function (e) {
+              var next = Object.assign({}, draft);
+              next[key] = e.target.checked;
+              setDraft(next);
+              save(next);
+            },
           }));
       };
 
@@ -339,7 +356,7 @@ window.__ModuleLoader__.load({
           React.createElement('span', { style: LABEL }, '草稿提升目录'),
           React.createElement('input', { style: INPUT, value: draft.promoteDir, placeholder: '相对库根，例如 学习/笔记', onChange: function (e) { patchDraft('promoteDir', e.target.value); } })),
 
-        React.createElement('div', { style: GROUP }, '开关'),
+        React.createElement('div', { style: GROUP }, '开关（勾选即保存）'),
         toggle('allowWrites', '允许写入'),
         toggle('ocrEnabled', '扫描版 PDF 走 OCR'),
         toggle('embedEnabled', '向量检索'),

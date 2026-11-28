@@ -198,7 +198,9 @@ function saveConfigRoute(req: SettingsApiRequest, deps: SettingsApiDeps): Settin
   const parsed = jsonBody(req);
   if (!parsed.ok) return parsed.result;
   const body = parsed.value;
-  const patch = pickPatch(isObject(body.patch) ? body.patch : {});
+  // Accept a flat body as well: an older client saved settings without the
+  // { patch } wrapper, and silently ignoring that body looked like a save.
+  const patch = pickPatch(isObject(body.patch) ? body.patch : body);
   const result = saveConfig(patch, saveOptions(body, deps));
   if (result.ok) return configPayload(deps);
   if (result.error !== undefined && result.error.startsWith('kb.config.stale')) {

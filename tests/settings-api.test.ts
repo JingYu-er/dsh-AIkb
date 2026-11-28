@@ -139,6 +139,16 @@ test('POST config saves the whitelist and refuses a stale revision', async () =>
   assert.equal(unchanged.body.config.allowWrites, false, 'a rejected write must not change the file');
 });
 
+test('POST config accepts a flat settings body', async () => {
+  rmSync(configPath, { force: true });
+  await seed();
+  const before = await api('GET', '/config');
+  const saved = await api('POST', '/config', { allowWrites: true, ocrWorkers: 3, expectRevision: before.body.revision });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.config.allowWrites, true, 'an older flat payload must still save');
+  assert.equal(saved.body.config.ocrWorkers, 3);
+});
+
 test('POST config rejects relative paths and malformed JSON', async () => {
   await seed();
   const relative = await api('POST', '/config', { patch: { packDir: 'relative/packs' } });
