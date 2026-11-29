@@ -120,7 +120,7 @@ aside input#filter:focus{border-color:#4b4161;box-shadow:0 0 0 2px rgba(179,157,
 #tree::-webkit-scrollbar-thumb,#preview::-webkit-scrollbar-thumb,#editor::-webkit-scrollbar-thumb{background:#33333a;border-radius:4px}
 
 #pane{background:var(--bg)}
-#bar{height:46px;padding:0 14px;gap:8px;background:#1c1c1e;border-bottom:1px solid var(--line);color:var(--muted);font-size:12px;flex:none}
+#bar{display:none;height:46px;padding:0 14px;gap:8px;background:#1c1c1e;border-bottom:1px solid var(--line);color:var(--muted);font-size:12px;flex:none}
 #path{max-width:42vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#dedee2;font-size:12.5px;font-weight:500}
 #dirty{font-size:10.5px;color:#dfb45e;white-space:nowrap;letter-spacing:.02em}
 #dirty.on{color:#e8be68}
@@ -258,8 +258,8 @@ button{font-family:inherit}
     </div>
     <div id="histrow"><select id="histsel"></select><button id="histload">载入这一版</button><button id="histrestore">恢复这一版</button><span id="histmsg"></span></div>
     <div id="nbody">
-      <div id="ewrap"><textarea id="editor" spellcheck="false" placeholder="从左侧选一篇笔记，或直接开始写…"></textarea><div class="editor-foot"><span id="wc2">0 字</span><span>Markdown · Ctrl+S 保存</span></div></div>
-      <div id="pwrap"><article id="preview" class="md"></article><div class="editor-foot" id="livefoot"><span id="wc">0 字</span><span id="livehint">点击任意块就地编辑 · Esc 取消 · Ctrl+S 保存</span></div></div>
+      <div id="ewrap"><textarea id="editor" spellcheck="false" placeholder="从左侧选一篇笔记，或直接开始写…"></textarea><div class="editor-foot"><span id="wc2">0 字</span><span>Markdown · 自动保存</span></div></div>
+      <div id="pwrap"><article id="preview" class="md"></article><div class="editor-foot" id="livefoot"><span id="wc">0 字</span><span id="livehint">点击任意块就地编辑 · Esc 取消 · 自动保存</span></div></div>
     </div>
     <div id="links"></div>
   </div>

@@ -12,12 +12,7 @@
     if (!byId[id]) byId[id] = document.getElementById(id);
   });
 
-  var MODE_KEY = 'kb.noteMode';
   var noteMode = 'live';
-  try {
-    var savedMode = localStorage.getItem(MODE_KEY);
-    if (savedMode === 'source' || savedMode === 'edit') noteMode = 'source';
-  } catch (err) { /* private mode */ }
 
   var dirty = false;
   var previewTimer = null;
@@ -91,6 +86,63 @@
       byId.dirty.textContent = dirty ? '● 未保存' : '';
       byId.dirty.classList.toggle('on', dirty);
     }
+  }
+
+  /* ---- Autosave ---------------------------------------------------------------
+     Every edit writes the hidden source immediately; a debounced save persists it.
+     A save never closes the inline editor, so typing is not interrupted. */
+  var editSeq = 0;
+  var saveTimer = null;
+  var saveInFlight = null;
+  var AUTOSAVE_MS = 900;
+
+  function cancelSaveTimer() {
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+  }
+
+  function scheduleSave(delay) {
+    if (!current) return;
+    cancelSaveTimer();
+    saveTimer = setTimeout(function () {
+      saveTimer = null;
+      saveNow(false);
+    }, typeof delay === 'number' ? delay : AUTOSAVE_MS);
+  }
+
+  async function saveNow(force) {
+    if (!current) return false;
+    if (saveInFlight) return saveInFlight;
+    if (!force && !dirty) return true;
+    cancelSaveTimer();
+    var seq = editSeq;
+    saveInFlight = (async function () {
+      try {
+        if (typeof originalSave === 'function') await originalSave.call(byId.save, {});
+        var status = (byId.status && byId.status.textContent) || '';
+        if (status.indexOf('已保存') === 0) {
+          if (editSeq === seq) setDirty(false);
+          else scheduleSave(200);
+          if (!editing) renderLive();
+          else updateStats();
+          return editSeq === seq;
+        }
+        if (status.indexOf('已载入最新版本') >= 0) {
+          setDirty(false);
+          editing = null;
+          renderLive();
+          return true;
+        }
+        return false;
+      } catch (err) {
+        return false;
+      } finally {
+        saveInFlight = null;
+      }
+    })();
+    return saveInFlight;
   }
 
   function updateStats() {
@@ -260,20 +312,17 @@
     previewTimer = setTimeout(function () { previewTimer = null; renderLive(); }, 160);
   }
 
-  function applyMode(mode) {
-    var next = mode === 'source' ? 'source' : 'live';
-    if (next !== 'live' && editing) commitEdit();
-    noteMode = next;
-    if (byId.pane) byId.pane.setAttribute('data-mode', next);
+  function applyMode() {
+    noteMode = 'live';
+    if (byId.pane) byId.pane.setAttribute('data-mode', 'live');
     if (byId.modeSeg) {
       Array.prototype.forEach.call(byId.modeSeg.querySelectorAll('button'), function (button) {
-        button.classList.toggle('on', button.getAttribute('data-mode') === next);
-        button.setAttribute('aria-selected', button.getAttribute('data-mode') === next ? 'true' : 'false');
+        var on = button.getAttribute('data-mode') === 'live';
+        button.classList.toggle('on', on);
+        button.setAttribute('aria-selected', on ? 'true' : 'false');
       });
     }
-    try { localStorage.setItem(MODE_KEY, next); } catch (err) { /* private mode */ }
-    if (next === 'live') renderLive();
-    else updateStats();
+    renderLive();
   }
 
   /* ---- One-block inline editor ------------------------------------------------ */
@@ -332,15 +381,19 @@
     lastBlocks[editing.index].text = next;
     lastBlocks[editing.index].end = editing.end;
     editing.changed = editing.changed || next !== editing.origText;
+    editSeq++;
     setDirty(true);
+    scheduleSave();
     updateStats();
     autosize(ta);
   }
 
   function commitEdit() {
     if (!editing) return;
+    var ed = editing;
     editing = null;
     renderLive();
+    if (ed.changed) scheduleSave(250);
   }
 
   function cancelEdit() {
@@ -351,6 +404,13 @@
     byId.editor.value = source.slice(0, ed.start) + ed.origText + source.slice(ed.end);
     setDirty(ed.wasDirty);
     renderLive();
+  }
+
+  function beginEmpty() {
+    var src = (byId.editor && byId.editor.value) || '';
+    lastBlocks = [{ start: 0, end: src.length, text: src }];
+    byId.preview.innerHTML = '<section class="md-block" data-bi="0" tabindex="0"></section>';
+    beginEdit(0, null);
   }
 
   function beginEdit(index, event) {
@@ -413,7 +473,11 @@
   }
 
   async function openNote(p) {
-    if (dirty && current && current !== p && !confirm('「' + current + '」还有未保存的修改，确定要换一篇吗？')) return;
+    if (dirty && current) {
+      await saveNow(true);
+      if (dirty && !confirm('「' + current + '」还有未保存的修改，确定要换一篇吗？')) return;
+    }
+    cancelSaveTimer();
     editing = null;
     current = p;
     expandAncestors(p);
@@ -433,6 +497,7 @@
       byId.histsel.innerHTML = '';
       byId.histmsg.textContent = '';
       byId.status.textContent = '';
+      cancelSaveTimer();
       setDirty(false);
       applyMode(noteMode);
       if (byId.preview) byId.preview.scrollTop = 0;
@@ -512,8 +577,13 @@
   });
 
   byId.editor.addEventListener('input', function () {
+    editSeq++;
     setDirty(true);
+    scheduleSave();
     if (noteMode === 'live') scheduleLive();
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && dirty) saveNow(false);
   });
   byId.editor.addEventListener('keydown', function (event) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
@@ -533,8 +603,7 @@
     if (event.button !== 0) return;
     var target = event.target;
     if (target.closest('.live-empty')) {
-      applyMode('source');
-      byId.editor.focus();
+      beginEmpty();
       return;
     }
     if (target.closest('a,button,input,select,textarea,label,.copycode,[data-wiki]')) return;
@@ -572,14 +641,11 @@
     }
   });
 
-  /* Wrap save/history so every path refreshes the live blocks and dirty marker. */
+  /* Save button and Ctrl+S both go through the autosave path. */
   var originalSave = byId.save.onclick;
-  byId.save.onclick = async function (event) {
-    if (editing) commitEdit();
-    if (typeof originalSave === 'function') await originalSave.call(byId.save, event);
-    var text = byId.status.textContent || '';
-    if (text.indexOf('已保存') === 0) setDirty(false);
-    renderLive();
+  byId.save.onclick = function (event) {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    return saveNow(true);
   };
   var originalHistLoad = byId.histload.onclick;
   byId.histload.onclick = async function (event) {

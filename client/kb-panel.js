@@ -11,9 +11,6 @@ window.__ModuleLoader__.load({
 
     function KbPage() {
       return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } },
-        React.createElement('div', { style: { padding: '8px 12px', borderBottom: '1px solid #2a2e36', fontSize: 12, color: '#8b96a8' } },
-          'dsh-AIkb · ',
-          React.createElement('a', { href: SRC, target: '_blank', rel: 'noreferrer', style: { color: '#9cc7ff' } }, '在新页打开')),
         React.createElement('iframe', {
           src: SRC,
           title: 'dsh-AIkb',

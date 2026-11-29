@@ -48,18 +48,18 @@ the vault is modified; `.obsidian/` is never touched.
 ## Note workspace
 
 The panel's **笔记** tab is a small Obsidian-style workspace, not a split editor.
-The left tree collapses by folder with an amber selection. The right side opens in
-**实时** mode: the whole note is rendered as preview, and clicking a block turns
-only that block into Markdown source while every other block stays rendered.
-Blur or Ctrl/Cmd+Enter commits the block, Esc restores it, and Tab indents. **源码**
-switches to the full document editor; **实时** is the default and the last opened
-note is restored on reload. Rendering covers frontmatter as a property card,
-headings, lists and tasks, tables, callouts, code blocks with a copy button,
-wikilinks, tags, local attachments and formulas. KaTeX loads from jsDelivr on first
+The left tree collapses by folder with an amber selection. The note opens as a single
+live view: the whole note is rendered, and clicking a block turns only that block into
+Markdown source while every other block stays rendered. Blur or Ctrl/Cmd+Enter
+commits the block, Esc restores it, and Tab indents. Edits autosave after a short
+pause; switching notes flushes a pending save, and the last opened note is restored on
+reload. Rendering covers frontmatter as a property card, headings, lists and tasks,
+tables, callouts, code blocks with a copy button, wikilinks, tags, local attachments
+and formulas. KaTeX loads from jsDelivr on first
 use; when it cannot load, the TeX source stays visible instead of an empty box.
 Images use `/api/asset` relative to the open note and never escape the vault.
-Saves keep the mtime conflict check and per-note history; Ctrl/Cmd+S saves from any
-mode.
+Saves keep the mtime conflict check and per-note history; Ctrl/Cmd+S forces an
+immediate save.
 
 ## Requirements
 

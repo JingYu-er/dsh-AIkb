@@ -53,6 +53,9 @@ test('the note workspace scripts load after the page script and parse', () => {
   assert.ok(controllerSource.includes('class="md-block"'), 'the note pane must render block sections');
   assert.ok(controllerSource.includes('kb.lastNote'), 'the workspace must remember the last opened note');
   assert.match(controllerSource, /if \(byId\.tree\.innerHTML !== html\)/, 'the observed tree renderer must no-op when its markup is unchanged');
+  assert.match(html, /#bar\{display:none/, 'the note action bar must stay hidden');
+  assert.ok(controllerSource.includes('AUTOSAVE_MS'), 'the note controller must autosave');
+  assert.ok(controllerSource.includes('scheduleSave'), 'autosave must be scheduled from edits');
 });
 
 test('the client panel loads and renders without a browser', async () => {
@@ -168,6 +171,7 @@ test('the client panel loads and renders without a browser', async () => {
   assert.match(page, /<iframe/);
   assert.match(page, /http:\/\/127\.0\.0\.1:7341\//);
   assert.match(page, /title="dsh-AIkb"/);
+  assert.doesNotMatch(page, /在新页打开/, 'the host header must not be rendered');
 
   const settings = await renderWithHooks(registered[1]!.component);
   assert.match(settings, /知识库/);
