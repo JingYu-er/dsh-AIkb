@@ -47,8 +47,10 @@ the vault is modified; `.obsidian/` is never touched.
 
 ## Note workspace
 
-The panel's **笔记** tab is a small Obsidian-style workspace, not a split editor.
-The left tree collapses by folder with an amber selection. The note opens as a single
+The panel opens from the left rail — the same column as 短片工坊 / 界面图鉴 /
+自动化任务 — not from the conversation tab strip. Its **笔记** tab is a small
+Obsidian-style workspace, not a split editor. The left tree collapses by folder
+with an amber selection. The note opens as a single
 live view: the whole note is rendered, and clicking a block turns only that block into
 Markdown source while every other block stays rendered. Blur or Ctrl/Cmd+Enter
 commits the block, Esc restores it, and Tab indents. Edits autosave after a short

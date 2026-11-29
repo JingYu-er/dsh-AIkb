@@ -172,8 +172,14 @@ test('the client panel loads and renders without a browser', async () => {
       register: (meta: any, component: any) => { registered.push({ meta, component }); return meta; },
     },
   });
-  assert.deepEqual(registered.map((entry) => entry.meta.id), ['dsh-aikb', 'dsh-aikb-settings']);
-  assert.deepEqual(registered.map((entry) => entry.meta.name), ['conversation.view', 'settings.section']);
+  assert.deepEqual(registered.map((entry) => entry.meta.name), ['main', 'sidebar.panellist', 'settings.section']);
+  assert.equal(registered[0]!.meta.key, 'dsh-aikb');
+  assert.equal(registered[1]!.meta.id, 'dsh-aikb');
+  assert.equal(registered[1]!.meta.order, 12);
+  assert.equal(registered[1]!.meta.label(), '知识库');
+
+  const icon = await renderWithHooks(registered[1]!.component);
+  assert.match(icon, /<svg/);
 
   const page = await renderWithHooks(registered[0]!.component);
   assert.match(page, /<iframe/);
@@ -188,7 +194,7 @@ test('the client panel loads and renders without a browser', async () => {
 
   states.length = 0;
   effectSlots.length = 0;
-  const settings = await renderWithHooks(registered[1]!.component);
+  const settings = await renderWithHooks(registered[2]!.component);
   assert.match(settings, /知识库/);
   assert.match(settings, /允许写入/);
   assert.match(settings, /同时检索笔记/);

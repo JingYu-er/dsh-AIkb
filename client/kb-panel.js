@@ -1,4 +1,4 @@
-/* dsh-AIkb — the workspace tab (conversation.view) plus the plugin page inside DSH Settings. */
+/* dsh-AIkb — the left-rail panel plus the plugin page inside DSH Settings. */
 window.__ModuleLoader__.load({
   id: 'dsh-aikb',
   factory: (require) => {
@@ -8,6 +8,48 @@ window.__ModuleLoader__.load({
     var ID = 'dsh-aikb';
     var SRC = 'http://127.0.0.1:7341/';
     var API = '/api/v1/aikb';
+
+    // ---- left rail entry -------------------------------------------------
+    function KbIcon() {
+      return React.createElement('svg', {
+        viewBox: '0 0 24 24', width: 20, height: 20, fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.7,
+        strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
+      },
+        React.createElement('path', { d: 'M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z' }),
+        React.createElement('path', { d: 'M4 18.5A2.5 2.5 0 0 1 6.5 16H20' }),
+        React.createElement('path', { d: 'M8 7h8M8 10.5h5' }));
+    }
+
+    // Keep a crashing page from blanking the main area. The fake React used by
+    // the unit tests has no Component, so it falls back to the bare page.
+    var KbBoundary = null;
+    if (typeof React.Component === 'function') {
+      KbBoundary = class KbBoundary extends React.Component {
+        constructor(props) { super(props); this.state = { error: null }; }
+        static getDerivedStateFromError(error) { return { error: error }; }
+        render() {
+          if (this.state.error) {
+            return React.createElement('div', {
+              style: { padding: 24, color: '#c9d1d9', background: '#14161a', fontSize: 13, lineHeight: 1.6 },
+            },
+              React.createElement('div', { style: { marginBottom: 10 } }, '知识库面板出错'),
+              React.createElement('div', { style: { marginBottom: 12, color: '#8b96a8' } }, String(this.state.error && this.state.error.message || this.state.error)),
+              React.createElement('button', {
+                type: 'button',
+                onClick: () => this.setState({ error: null }),
+                style: { padding: '5px 10px', borderRadius: 6, border: '1px solid #3a4250', background: '#1f242d', color: '#c9d1d9', cursor: 'pointer' },
+              }, '重试'));
+          }
+          return this.props.children;
+        }
+      };
+    }
+
+    function KbSurface() {
+      if (KbBoundary) return React.createElement(KbBoundary, null, React.createElement(KbPage));
+      return React.createElement(KbPage);
+    }
 
     function KbPage() {
       var attemptState = React.useState(0);
@@ -415,13 +457,17 @@ window.__ModuleLoader__.load({
     }
 
     function apply(ctx) {
-      // Same strip as 对话/上下文/编队/调试台: the conversation.view slot.
-      ctx.slots.inject('conversation.view', () => ctx.slots.register({
-        name: 'conversation.view',
+      // The panel lives on the left rail, next to 短片工坊 / 界面图鉴 / 自动化任务.
+      ctx.slots.inject('main', () => ctx.slots.register({
+        name: 'main',
+        key: ID,
+      }, KbSurface));
+      ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        name: 'sidebar.panellist',
         id: ID,
-        order: 40,
+        order: 12,
         label: () => '知识库',
-      }, KbPage));
+      }, KbIcon));
       // One page inside DSH Settings (the shell declares the slot; late mount is handled by inject).
       ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',
