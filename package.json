@@ -1,6 +1,6 @@
 {
   "name": "dsh-aikb",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "dsh-AIkb — Obsidian-native knowledge base for DeepSeek Harness: a compiler, not a retriever.",
   "repository": {
     "type": "git",

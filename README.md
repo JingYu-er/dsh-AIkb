@@ -98,6 +98,7 @@ immediate save.
 
 | dsh-AIkb | Verified DSH |
 | --- | --- |
+| 0.1.3 | 0.2.2-rc.1 |
 | 0.1.2 | 0.2.2-rc.1 |
 | 0.2.0 | 0.2.2-rc.1 |
 
