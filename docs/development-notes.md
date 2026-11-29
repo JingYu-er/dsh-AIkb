@@ -30,6 +30,20 @@
 
 ---
 
+## 2026-11-29 — 面板刷新后整页卡死
+
+**现象.** 刷新 7341 面板后页面完全不响应，任何 CDP `Runtime.evaluate` 都在 30 秒后超时；服务端 `GET /` 仍是 200 / 58,071 B / 3.5 ms。
+
+**根因.** `scripts/kb-ui-note.js` 用 `MutationObserver` 监听 `#tree` 的 `childList`，回调里调 `renderTree()`；而 `renderTree()` 每次无条件写 `byId.tree.innerHTML`。写入本身又触发 observer，形成无限微任务循环，主线程一直被渲染占满。
+
+**修法.** `renderTree()` 先把结果算进局部 `html`，只有 `byId.tree.innerHTML !== html` 时才写 DOM；空树分支也加同样的相等判断。渲染仍是全量替换，只是内容没变时不再制造 mutation。
+
+**验证.** `node --check scripts/kb-ui-note.js` 通过，`npm test` 415/415；修复前刷新后 `Runtime.evaluate timed out`，修复后 `location.reload()` 正常返回，`index.md` 自动重开并渲染 31 个 `.md-block`。
+
+**防线.** 代码不变量：被 MutationObserver 观察的节点，其渲染函数在状态未变时必须不写 DOM。`tests/ui.test.ts` 断言 `renderTree` 保留 `if (byId.tree.innerHTML !== html)` 这层比较。
+
+---
+
 ## 2026-11-29 — 表格里的 wikilink 让整篇预览空白
 
 **现象.** 笔记里只要出现带 wikilink 的表格，右侧预览就只剩属性卡，正文整段不出现；浏览器控制台报 `ReferenceError: opts is not defined`。

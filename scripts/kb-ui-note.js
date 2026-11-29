@@ -1,26 +1,29 @@
-/* dsh-AIkb Obsidian-style note pane.
-   Loaded after the original page script: it reuses byId/current/notes/openNote hooks
-   and upgrades the tree + the editor into an edit/split/read workspace. */
+/* dsh-AIkb Obsidian-style live note pane.
+   Loaded after the original page script: it reuses byId/current/notes hooks and
+   turns the preview into a block workspace. Clicking a block swaps only that block
+   for a source textarea; every other block stays rendered. */
 (function () {
   'use strict';
 
   var R = window.KbNoteRender;
   if (!R || typeof byId === 'undefined') return;
 
-  var ids = ['preview', 'nbody', 'nsplit', 'ewrap', 'pwrap', 'modeSeg', 'dirty', 'count', 'expandall', 'collapseall', 'wc'];
-  ids.forEach(function (id) { if (!byId[id]) byId[id] = document.getElementById(id); });
+  ['preview', 'nbody', 'ewrap', 'pwrap', 'modeSeg', 'dirty', 'count', 'expandall', 'collapseall', 'wc', 'wc2', 'livehint', 'editor', 'pane'].forEach(function (id) {
+    if (!byId[id]) byId[id] = document.getElementById(id);
+  });
 
-  var NOTE_MODES = ['edit', 'split', 'read'];
   var MODE_KEY = 'kb.noteMode';
-  var noteMode = 'split';
+  var noteMode = 'live';
   try {
     var savedMode = localStorage.getItem(MODE_KEY);
-    if (NOTE_MODES.indexOf(savedMode) >= 0) noteMode = savedMode;
+    if (savedMode === 'source' || savedMode === 'edit') noteMode = 'source';
   } catch (err) { /* private mode */ }
 
   var dirty = false;
   var previewTimer = null;
   var mathState = 'idle'; // idle | loading | ready | failed
+  var editing = null;
+  var lastBlocks = [];
 
   function safe(value) { return R.esc(value); }
   function attr(value) { return R.attr(value); }
@@ -36,8 +39,7 @@
 
   function renderNode(node, prefix) {
     var html = '';
-    var dirs = Object.keys(node.dirs).sort(function (a, b) { return a.localeCompare(b, 'zh'); });
-    dirs.forEach(function (dir) {
+    Object.keys(node.dirs).sort(function (a, b) { return a.localeCompare(b, 'zh'); }).forEach(function (dir) {
       var path = prefix === '' ? dir : prefix + '/' + dir;
       var open = expanded[path] === true;
       html += '<div class="tree-row folder-row" data-d="' + attr(path) + '" title="' + attr(path) + '">'
@@ -56,17 +58,21 @@
   }
 
   function renderTree() {
-    var filter = byId.filter.value.trim().toLowerCase();
+    if (!byId.tree) return;
+    if (!tree) { if (byId.tree.innerHTML !== '') byId.tree.innerHTML = ''; return; }
+    var filter = byId.filter ? byId.filter.value.trim().toLowerCase() : '';
+    var html;
     if (filter !== '') {
       var hits = notes.filter(function (note) { return note.toLowerCase().indexOf(filter) >= 0; }).slice(0, 300);
-      byId.tree.innerHTML = hits.map(function (note) {
+      html = hits.map(function (note) {
         return '<div class="tree-row note" data-p="' + attr(note) + '" title="' + attr(note) + '">'
           + '<span class="tw"></span><span class="ico-wrap">' + iconFile() + '</span>'
           + '<span class="lbl">' + safe(note.replace(/\.md$/i, '')) + '</span></div>';
       }).join('') || '<div class="tree-empty">没有匹配的笔记</div>';
     } else {
-      byId.tree.innerHTML = renderNode(tree, '');
+      html = renderNode(tree, '');
     }
+    if (byId.tree.innerHTML !== html) byId.tree.innerHTML = html;
     if (byId.count) byId.count.textContent = notes.length + ' 篇';
   }
 
@@ -88,11 +94,12 @@
   }
 
   function updateStats() {
-    if (!byId.wc) return;
-    var src = byId.editor.value || '';
+    var src = (byId.editor && byId.editor.value) || '';
     var chars = src.replace(/\s+/g, '').length;
     var minutes = Math.max(1, Math.round(chars / 400));
-    byId.wc.textContent = chars.toLocaleString('zh-CN') + ' 字 · 约 ' + minutes + ' 分钟';
+    var text = chars.toLocaleString('zh-CN') + ' 字 · 约 ' + minutes + ' 分钟';
+    if (byId.wc) byId.wc.textContent = text;
+    if (byId.wc2) byId.wc2.textContent = text;
   }
 
   function katexRender(tex, display) {
@@ -116,7 +123,10 @@
     var script = document.createElement('script');
     script.src = 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js';
     script.async = true;
-    script.onload = function () { mathState = 'ready'; renderPreview(); };
+    script.onload = function () {
+      mathState = 'ready';
+      if (!editing) renderLive();
+    };
     script.onerror = function () { mathState = 'failed'; };
     document.head.appendChild(script);
   }
@@ -125,19 +135,134 @@
     return '/api/asset?from=' + encodeURIComponent(current || '') + '&name=' + encodeURIComponent(name);
   }
 
-  function renderPreview() {
+  /* ---- Markdown block scanner -------------------------------------------------
+     Each block keeps absolute source offsets. Editing one block therefore does not
+     disturb the source or offsets of any other block (they are shifted on input). */
+  function startsBlock(line) {
+    return /^\s*(?:#{1,6}\s|>|(?:[-*+]|\d+[.)])\s+|\|)/.test(line)
+      || /^\s*(?:---|\*\*\*|___)\s*$/.test(line)
+      || /^\s*(?:```|~~~|\$\$)\s*$/.test(line);
+  }
+
+  function splitBlocks(src) {
+    var lines = src.split('\n');
+    var starts = [];
+    var pos = 0;
+    for (var s = 0; s < lines.length; s++) {
+      starts.push(pos);
+      pos += lines[s].length + 1;
+    }
+    var blocks = [];
+
+    function push(from, to) {
+      var endOffset = to < lines.length ? starts[to] : src.length;
+      var text = src.slice(starts[from], endOffset).replace(/\n+$/, '');
+      if (text.trim() === '') return;
+      blocks.push({ start: starts[from], end: starts[from] + text.length, text: text });
+    }
+
+    var i = 0;
+    while (i < lines.length) {
+      if (lines[i].trim() === '') { i++; continue; }
+      var start = i;
+
+      if (i === 0 && /^---\s*$/.test(lines[i])) {
+        var jf = i + 1;
+        while (jf < lines.length && !/^---\s*$/.test(lines[jf])) jf++;
+        if (jf < lines.length) { i = jf + 1; push(start, i); continue; }
+      }
+
+      if (/^\s*(?:```|~~~)/.test(lines[i])) {
+        var fence = lines[i].match(/^\s*(```+|~~~+)/)[1].charAt(0);
+        var jf2 = i + 1;
+        while (jf2 < lines.length && !new RegExp('^\\s*' + fence + '{3,}\\s*$').test(lines[jf2])) jf2++;
+        i = Math.min(lines.length, jf2 + 1);
+        push(start, i);
+        continue;
+      }
+
+      if (/^\s*\$\$\s*$/.test(lines[i])) {
+        var jm = i + 1;
+        while (jm < lines.length && !/^\s*\$\$\s*$/.test(lines[jm])) jm++;
+        i = Math.min(lines.length, jm + 1);
+        push(start, i);
+        continue;
+      }
+
+      if (/^\s*#{1,6}\s+/.test(lines[i])) {
+        i++;
+        push(start, i);
+        continue;
+      }
+
+      if (/^\s*>/.test(lines[i])) {
+        var jq = i + 1;
+        while (jq < lines.length && (/^\s*>/.test(lines[jq]) || lines[jq].trim() === '')) jq++;
+        i = jq;
+        push(start, i);
+        continue;
+      }
+
+      if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i])) {
+        var jl = i + 1;
+        while (jl < lines.length) {
+          var lt = lines[jl];
+          if (lt.trim() === '') { jl++; continue; }
+          if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(lt) || /^\s{2,}/.test(lt)) { jl++; continue; }
+          break;
+        }
+        i = jl;
+        push(start, i);
+        continue;
+      }
+
+      if (/^\s*\|/.test(lines[i])) {
+        var jt = i + 1;
+        while (jt < lines.length && lines[jt].trim() !== '' && lines[jt].indexOf('|') >= 0) jt++;
+        i = jt;
+        push(start, i);
+        continue;
+      }
+
+      var jp = i + 1;
+      while (jp < lines.length && lines[jp].trim() !== '' && !startsBlock(lines[jp])) jp++;
+      i = jp;
+      push(start, i);
+    }
+    return blocks;
+  }
+
+  /* ---- Live rendering --------------------------------------------------------- */
+  function renderLive() {
     if (!byId.preview) return;
-    byId.preview.innerHTML = R.render(byId.editor.value, { assetUrl: assetUrl, math: katexRender });
+    if (noteMode !== 'live') { updateStats(); return; }
+    if (editing) return;
+    var src = (byId.editor && byId.editor.value) || '';
+    lastBlocks = splitBlocks(src);
+    var scroll = byId.pwrap ? byId.pwrap.scrollTop : 0;
+    if (!lastBlocks.length) {
+      byId.preview.innerHTML = '<div class="live-empty">这篇笔记还没有内容。点一下这里开始写，或从左侧换一篇。</div>';
+    } else {
+      var parts = [];
+      for (var i = 0; i < lastBlocks.length; i++) {
+        parts.push('<section class="md-block" data-bi="' + i + '" tabindex="0">'
+          + R.render(lastBlocks[i].text, { assetUrl: assetUrl, math: katexRender, emptyNote: false })
+          + '</section>');
+      }
+      byId.preview.innerHTML = parts.join('');
+    }
+    if (byId.pwrap) byId.pwrap.scrollTop = scroll;
     updateStats();
   }
 
-  function schedulePreview() {
+  function scheduleLive() {
     if (previewTimer !== null) clearTimeout(previewTimer);
-    previewTimer = setTimeout(function () { previewTimer = null; renderPreview(); }, 160);
+    previewTimer = setTimeout(function () { previewTimer = null; renderLive(); }, 160);
   }
 
   function applyMode(mode) {
-    var next = NOTE_MODES.indexOf(mode) >= 0 ? mode : 'split';
+    var next = mode === 'source' ? 'source' : 'live';
+    if (next !== 'live' && editing) commitEdit();
     noteMode = next;
     if (byId.pane) byId.pane.setAttribute('data-mode', next);
     if (byId.modeSeg) {
@@ -147,7 +272,121 @@
       });
     }
     try { localStorage.setItem(MODE_KEY, next); } catch (err) { /* private mode */ }
-    if (next !== 'edit') renderPreview();
+    if (next === 'live') renderLive();
+    else updateStats();
+  }
+
+  /* ---- One-block inline editor ------------------------------------------------ */
+  function autosize(ta) {
+    ta.style.height = 'auto';
+    ta.style.height = Math.max(24, ta.scrollHeight) + 'px';
+  }
+
+  function placeCaret(ta, value, clientX, clientY, blockRect) {
+    var lh = parseFloat(window.getComputedStyle(ta).lineHeight);
+    if (!(lh > 0)) lh = 23;
+    var top = blockRect.top + 1;
+    var line = Math.max(0, Math.min(value.split('\n').length - 1, Math.floor((clientY - top) / lh)));
+    var col = Math.max(0, Math.min(value.split('\n')[line].length, Math.round((clientX - blockRect.left) / 8.1)));
+    var offset = 0;
+    for (var i = 0; i < line; i++) offset += value.split('\n')[i].length + 1;
+    offset += col;
+    try { ta.setSelectionRange(offset, offset); } catch (err) { /* not focused yet */ }
+  }
+
+  function onSourceKey(event) {
+    var ta = event.currentTarget;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelEdit();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && (event.key === 'Enter' || event.key.toLowerCase() === 's')) {
+      event.preventDefault();
+      if (event.key.toLowerCase() === 's') byId.save.click();
+      else commitEdit();
+      return;
+    }
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      var start = ta.selectionStart;
+      var end = ta.selectionEnd;
+      ta.value = ta.value.slice(0, start) + '  ' + ta.value.slice(end);
+      ta.setSelectionRange(start + 2, start + 2);
+      onSourceInput();
+    }
+  }
+
+  function onSourceInput() {
+    if (!editing) return;
+    var ta = editing.ta;
+    var next = ta.value;
+    var source = byId.editor.value;
+    var delta = next.length - (editing.end - editing.start);
+    byId.editor.value = source.slice(0, editing.start) + next + source.slice(editing.end);
+    editing.end = editing.start + next.length;
+    for (var i = editing.index + 1; i < lastBlocks.length; i++) {
+      lastBlocks[i].start += delta;
+      lastBlocks[i].end += delta;
+    }
+    lastBlocks[editing.index].text = next;
+    lastBlocks[editing.index].end = editing.end;
+    editing.changed = editing.changed || next !== editing.origText;
+    setDirty(true);
+    updateStats();
+    autosize(ta);
+  }
+
+  function commitEdit() {
+    if (!editing) return;
+    editing = null;
+    renderLive();
+  }
+
+  function cancelEdit() {
+    if (!editing) return;
+    var ed = editing;
+    editing = null;
+    var source = byId.editor.value;
+    byId.editor.value = source.slice(0, ed.start) + ed.origText + source.slice(ed.end);
+    setDirty(ed.wasDirty);
+    renderLive();
+  }
+
+  function beginEdit(index, event) {
+    if (noteMode !== 'live') return;
+    if (editing) commitEdit();
+    var blockEl = byId.preview.querySelector('.md-block[data-bi="' + index + '"]');
+    var block = lastBlocks[index];
+    if (!blockEl || !block) return;
+    var rect = blockEl.getBoundingClientRect();
+    var ta = document.createElement('textarea');
+    ta.className = 'live-src';
+    ta.value = block.text;
+    ta.spellcheck = false;
+    ta.setAttribute('aria-label', '编辑这个 Markdown 块');
+    blockEl.classList.add('editing');
+    blockEl.innerHTML = '';
+    blockEl.appendChild(ta);
+    editing = {
+      index: index,
+      blockEl: blockEl,
+      ta: ta,
+      start: block.start,
+      end: block.end,
+      origText: block.text,
+      wasDirty: dirty,
+      changed: false
+    };
+    autosize(ta);
+    ta.focus();
+    if (event) placeCaret(ta, block.text, event.clientX, event.clientY, rect);
+    else ta.setSelectionRange(block.text.length, block.text.length);
+    ta.addEventListener('input', onSourceInput);
+    ta.addEventListener('keydown', onSourceKey);
+    ta.addEventListener('blur', function () {
+      if (editing && editing.ta === ta) commitEdit();
+    });
   }
 
   function resolveWiki(target) {
@@ -175,6 +414,7 @@
 
   async function openNote(p) {
     if (dirty && current && current !== p && !confirm('「' + current + '」还有未保存的修改，确定要换一篇吗？')) return;
+    editing = null;
     current = p;
     expandAncestors(p);
     renderTree();
@@ -196,13 +436,68 @@
       setDirty(false);
       applyMode(noteMode);
       if (byId.pwrap) byId.pwrap.scrollTop = 0;
+      try { localStorage.setItem('kb.lastNote', p); } catch (err) {}
       loadLinks(p);
     } catch (err) {
       byId.status.textContent = '读取失败';
     }
   }
 
-  // Sidebar controls.
+  /* ---- Sidebar wiring --------------------------------------------------------- */
+  function adopt(el) {
+    if (!el || !el.parentNode) return el;
+    var fresh = el.cloneNode(false);
+    el.parentNode.replaceChild(fresh, el);
+    return fresh;
+  }
+
+  var oldTree = byId.tree;
+  byId.tree = adopt(byId.tree);
+  if (byId.tree) {
+    byId.tree.addEventListener('click', function (event) {
+      var dir = event.target.closest('[data-d]');
+      if (dir) {
+        var path = dir.getAttribute('data-d');
+        expanded[path] = !expanded[path];
+        renderTree();
+        return;
+      }
+      var note = event.target.closest('.note');
+      if (!note) return;
+      var next = note.getAttribute('data-p');
+      if (typeof curTab !== 'undefined' && curTab === 'links') {
+        if (/^inbox\//i.test(next)) {
+          byId.ppath.textContent = next;
+          byId.ptext.textContent = '';
+          byId.pcands.innerHTML = '';
+          byId.phint.textContent = '这是收件箱/队列文件，不是正式笔记：入链只对正式笔记计算。';
+        } else {
+          selectPNote(next);
+        }
+        return;
+      }
+      openNote(next);
+    });
+    if (oldTree) byId.tree.scrollTop = oldTree.scrollTop;
+  }
+
+  var obs = new MutationObserver(function () {
+    if (byId.tree && byId.tree.querySelector('.row')) renderTree();
+  });
+  obs.observe(byId.tree, { childList: true });
+
+  byId.filter.oninput = renderTree;
+
+  var oldLinks = byId.links;
+  byId.links = adopt(byId.links);
+  if (byId.links) {
+    byId.links.addEventListener('click', function (event) {
+      var el = event.target.closest('.lk[data-p]');
+      if (el) openNote(el.getAttribute('data-p'));
+    });
+    if (oldLinks) byId.links.scrollTop = oldLinks.scrollTop;
+  }
+
   if (byId.expandall) byId.expandall.onclick = function () {
     allFolders(tree, '', []).forEach(function (path) { expanded[path] = true; });
     renderTree();
@@ -216,10 +511,9 @@
     if (button) applyMode(button.getAttribute('data-mode'));
   });
 
-  // Editor live preview + dirty tracking.
   byId.editor.addEventListener('input', function () {
     setDirty(true);
-    schedulePreview();
+    if (noteMode === 'live') scheduleLive();
   });
   byId.editor.addEventListener('keydown', function (event) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
@@ -233,7 +527,29 @@
     event.returnValue = '';
   });
 
-  // Preview click: wikilinks and copy buttons.
+  /* Clicking rendered prose edits that block. Links, task checkboxes and code-copy
+     buttons stay interactive and do not enter edit mode. */
+  byId.preview.addEventListener('mousedown', function (event) {
+    if (event.button !== 0) return;
+    var target = event.target;
+    if (target.closest('.live-empty')) {
+      applyMode('source');
+      byId.editor.focus();
+      return;
+    }
+    if (target.closest('a,button,input,select,textarea,label,.copycode,[data-wiki]')) return;
+    var blockEl = target.closest('.md-block');
+    if (!blockEl || blockEl.classList.contains('editing')) return;
+    beginEdit(Number(blockEl.getAttribute('data-bi')), event);
+    event.preventDefault();
+  });
+  byId.preview.addEventListener('keydown', function (event) {
+    if (event.key !== 'Enter' || event.target.closest('textarea,button,a,input')) return;
+    var blockEl = event.target.closest('.md-block');
+    if (!blockEl) return;
+    beginEdit(Number(blockEl.getAttribute('data-bi')), null);
+    event.preventDefault();
+  });
   byId.preview.addEventListener('click', function (event) {
     var wiki = event.target.closest('[data-wiki]');
     if (wiki) {
@@ -256,68 +572,45 @@
     }
   });
 
-  // Wrap save/history so every path refreshes the preview and dirty marker.
+  /* Wrap save/history so every path refreshes the live blocks and dirty marker. */
   var originalSave = byId.save.onclick;
   byId.save.onclick = async function (event) {
+    if (editing) commitEdit();
     if (typeof originalSave === 'function') await originalSave.call(byId.save, event);
     var text = byId.status.textContent || '';
     if (text.indexOf('已保存') === 0) setDirty(false);
-    renderPreview();
+    renderLive();
   };
   var originalHistLoad = byId.histload.onclick;
   byId.histload.onclick = async function (event) {
     if (typeof originalHistLoad === 'function') await originalHistLoad.call(byId.histload, event);
     setDirty(true);
-    renderPreview();
+    renderLive();
   };
   var originalHistRestore = byId.histrestore.onclick;
   byId.histrestore.onclick = async function (event) {
     if (typeof originalHistRestore === 'function') await originalHistRestore.call(byId.histrestore, event);
     setDirty(false);
-    renderPreview();
+    renderLive();
   };
 
-  // Replace the original renderer/handlers with the tree and note workspace.
   window.render = renderTree;
   window.openNote = openNote;
+  window.KbNoteLive = { splitBlocks: splitBlocks, render: renderLive, mode: function () { return noteMode; } };
 
-  // Drag the divider; the width is remembered per browser.
-  (function divider() {
-    if (!byId.nsplit || !byId.nbody || !byId.ewrap) return;
-    var stored = 46;
-    try { stored = Number(localStorage.getItem('kb.noteSplit')) || 46; } catch (err) { /* private mode */ }
-    byId.ewrap.style.flex = '0 0 ' + stored + '%';
-    var dragging = false;
-    function move(event) {
-      if (!dragging) return;
-      var box = byId.nbody.getBoundingClientRect();
-      if (box.width < 2) return;
-      var pct = Math.max(24, Math.min(76, ((event.clientX - box.left) / box.width) * 100));
-      byId.ewrap.style.flex = '0 0 ' + pct.toFixed(2) + '%';
-    }
-    byId.nsplit.addEventListener('pointerdown', function (event) {
-      if (byId.pane.getAttribute('data-mode') !== 'split') return;
-      dragging = true;
-      byId.nsplit.setPointerCapture(event.pointerId);
-      byId.nsplit.classList.add('on');
-      event.preventDefault();
-    });
-    byId.nsplit.addEventListener('pointermove', move);
-    byId.nsplit.addEventListener('pointerup', function (event) {
-      if (!dragging) return;
-      dragging = false;
-      byId.nsplit.classList.remove('on');
-      try { byId.nsplit.releasePointerCapture(event.pointerId); } catch (err) { /* already released */ }
-      var pct = byId.ewrap.style.flex.match(/([\d.]+)%/);
-      if (pct) { try { localStorage.setItem('kb.noteSplit', pct[1]); } catch (err) { /* private mode */ } }
-    });
-    byId.nsplit.addEventListener('dblclick', function () {
-      byId.ewrap.style.flex = '0 0 46%';
-      try { localStorage.setItem('kb.noteSplit', '46'); } catch (err) { /* private mode */ }
-    });
-  })();
+  function restoreLastNote() {
+    var last = '';
+    var tries = 0;
+    try { last = localStorage.getItem('kb.lastNote') || ''; } catch (err) {}
+    if (last === '') return;
+    (function waitForNotes() {
+      if (notes.length === 0 && tries++ < 40) { setTimeout(waitForNotes, 150); return; }
+      if (notes.indexOf(last) >= 0 && current === '') openNote(last);
+    })();
+  }
 
   renderTree();
   applyMode(noteMode);
-  renderPreview();
+  renderLive();
+  restoreLastNote();
 })();

@@ -145,16 +145,12 @@ button{font-family:inherit}
 #editor{flex:1;width:100%;min-height:0;border:0;outline:none;resize:none;background:transparent;color:#d4d4d9;padding:20px 24px 8px;font:13.5px/1.75 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2}
 #editor::placeholder{color:#5f5f66}
 .editor-foot{flex:none;display:flex;justify-content:space-between;gap:10px;padding:6px 24px 9px;color:#606067;font-size:10.5px;border-top:1px solid #222225;white-space:nowrap}
-#nsplit{flex:0 0 7px;cursor:col-resize;position:relative;background:#1a1a1b;z-index:2}
-#nsplit::after{content:"";position:absolute;top:0;bottom:0;left:3px;width:1px;background:#2d2d31}
-#nsplit:hover{background:#2b2637}
-#nsplit:hover::after{background:#6b5a94}
-#pwrap{flex:1;min-width:0;overflow:auto;background:var(--bg)}
-#preview{min-height:100%;padding:24px 44px 90px;color:#d4d4d9;font:15px/1.8 -apple-system,"Segoe UI",system-ui,sans-serif}
-#pane[data-mode="edit"] #pwrap,#pane[data-mode="edit"] #nsplit{display:none}
-#pane[data-mode="edit"] #ewrap{flex:1}
-#pane[data-mode="read"] #ewrap,#pane[data-mode="read"] #nsplit{display:none}
-#pane[data-mode="read"] #pwrap{flex:1}
+#pwrap{flex:1;min-width:0;overflow:auto;background:var(--bg);display:flex;flex-direction:column}
+#preview{flex:1;min-height:0;padding:24px 44px 64px;color:#d4d4d9;font:15px/1.8 -apple-system,"Segoe UI",system-ui,sans-serif}
+#pane[data-mode="live"] #ewrap{display:none}
+#pane[data-mode="live"] #pwrap{display:flex}
+#pane[data-mode="source"] #pwrap{display:none}
+#pane[data-mode="source"] #ewrap{flex:1}
 
 /* rendered markdown */
 .md h1,.md h2,.md h3,.md h4,.md h5,.md h6{margin:1.45em 0 .55em;color:#efeff2;font-weight:650;line-height:1.35;letter-spacing:-.01em}
@@ -220,14 +216,23 @@ button{font-family:inherit}
 .md .math-src{color:#c2a6e8;background:#241f2e}
 .md .empty-note{color:var(--faint);font-size:13px}
 
+/* Obsidian-style block workspace: only the clicked block becomes source. */
+.md-block{position:relative;margin:0 -12px;padding:1px 12px;border-radius:7px;cursor:text;transition:background .12s ease}
+.md-block:hover{background:rgba(157,184,255,.035)}
+.md-block.editing{background:rgba(157,184,255,.055);box-shadow:inset 2px 0 0 #6b5a94}
+.md-block > :first-child{margin-top:0}
+.md-block > :last-child{margin-bottom:0}
+.md-block.editing .live-src{display:block;width:100%;min-height:1.7em;margin:0;padding:0;border:0;outline:none;resize:none;overflow:hidden;background:transparent;color:#d4d4d9;font:13.5px/1.75 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2;white-space:pre-wrap}
+.live-empty{padding:24px 0;color:#606067;font-size:13px}
+#livefoot{border-top:0;padding-top:0}
+
 #links{border-top:1px solid var(--line);background:#1b1b1e;padding:8px 14px;max-height:28%;overflow:auto;font-size:11.5px}
 .lk{color:#b49cff}
 .lk:hover{text-decoration:underline}
 
 @media (max-width:900px){
   aside#side{width:236px}
-  #preview{padding:20px 24px 70px}
-  #pane[data-mode="split"] #ewrap{flex:0 0 52%}
+  #preview{padding:20px 24px 60px}
 }
 
 </style>
@@ -244,18 +249,17 @@ button{font-family:inherit}
     <div id="tree"></div>
   </aside>
   <div class="split" data-el="side" data-dir="l"></div>
-  <div id="pane" data-mode="split">
+  <div id="pane" data-mode="live">
     <div id="bar">
       <span id="path">未选择笔记</span><span id="dirty" aria-live="polite"></span>
       <span class="bar-spacer"></span>
-      <div id="modeSeg" role="tablist" aria-label="笔记视图"><button type="button" data-mode="edit" role="tab">编辑</button><button type="button" data-mode="split" role="tab" class="on">分栏</button><button type="button" data-mode="read" role="tab">阅读</button></div>
+      <div id="modeSeg" role="tablist" aria-label="笔记视图"><button type="button" data-mode="live" role="tab" class="on">实时</button><button type="button" data-mode="source" role="tab">源码</button></div>
       <button id="fb" disabled>反馈</button><button id="histbtn" disabled>历史</button><button id="save" class="primary" disabled>保存</button>
     </div>
     <div id="histrow"><select id="histsel"></select><button id="histload">载入这一版</button><button id="histrestore">恢复这一版</button><span id="histmsg"></span></div>
     <div id="nbody">
-      <div id="ewrap"><textarea id="editor" spellcheck="false" placeholder="从左侧选一篇笔记，或直接开始写…"></textarea><div class="editor-foot"><span id="wc">0 字</span><span>Markdown · Ctrl+S 保存</span></div></div>
-      <div id="nsplit" title="拖动调整编辑与预览宽度"></div>
-      <div id="pwrap"><article id="preview" class="md"></article></div>
+      <div id="ewrap"><textarea id="editor" spellcheck="false" placeholder="从左侧选一篇笔记，或直接开始写…"></textarea><div class="editor-foot"><span id="wc2">0 字</span><span>Markdown · Ctrl+S 保存</span></div></div>
+      <div id="pwrap"><article id="preview" class="md"></article><div class="editor-foot" id="livefoot"><span id="wc">0 字</span><span id="livehint">点击任意块就地编辑 · Esc 取消 · Ctrl+S 保存</span></div></div>
     </div>
     <div id="links"></div>
   </div>

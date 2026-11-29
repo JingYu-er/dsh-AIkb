@@ -41,7 +41,7 @@ test('the note workspace scripts load after the page script and parse', () => {
   assert.ok(inline >= 0, 'the page carries an inline script');
   assert.ok(renderer > inline, 'the renderer loads after the page script');
   assert.ok(controller > renderer, 'the note controller loads after the renderer');
-  for (const id of ['preview', 'nbody', 'nsplit', 'modeSeg', 'expandall', 'collapseall', 'wc']) {
+  for (const id of ['preview', 'nbody', 'modeSeg', 'expandall', 'collapseall', 'wc', 'wc2']) {
     assert.ok(html.includes('id="' + id + '"'), 'missing workspace element ' + id);
   }
   const renderSource = readFileSync(join(root, 'scripts/note-render.js'), 'utf8');
@@ -50,6 +50,9 @@ test('the note workspace scripts load after the page script and parse', () => {
   assert.doesNotThrow(() => new Script(controllerSource), 'the note controller must be valid JS');
   assert.ok(renderSource.includes('KbNoteRender'), 'the renderer must expose its API');
   assert.ok(controllerSource.includes('/api/asset'), 'the controller must resolve local assets');
+  assert.ok(controllerSource.includes('class="md-block"'), 'the note pane must render block sections');
+  assert.ok(controllerSource.includes('kb.lastNote'), 'the workspace must remember the last opened note');
+  assert.match(controllerSource, /if \(byId\.tree\.innerHTML !== html\)/, 'the observed tree renderer must no-op when its markup is unchanged');
 });
 
 test('the client panel loads and renders without a browser', async () => {

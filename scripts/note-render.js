@@ -446,7 +446,7 @@
     var body = split.body.replace(/%%[\s\S]*?%%/g, '');
     var lines = body.split(NL);
     var html = renderBlocks(lines, opts, 0);
-    if (html.trim() === '') html = '<p class="empty-note">这篇笔记还没有内容。从左侧选择另一篇，或直接开始写。</p>';
+    if (html.trim() === '' && opts.emptyNote !== false) html = '<p class="empty-note">这篇笔记还没有内容。从左侧选择另一篇，或直接开始写。</p>';
     return renderProps(split.data) + html;
   }
 
