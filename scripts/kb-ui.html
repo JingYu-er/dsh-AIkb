@@ -197,7 +197,7 @@ byId.fb.onclick=async function(){
 byId.filter.oninput=render;
 async function load(){try{var r=await fetch("/api/notes");var j=await r.json();if(!j.ok)throw new Error("bad");notes=j.notes||[];tree=build(notes);byId.status.textContent=notes.length+" 篇笔记";render()}catch(err){byId.status.textContent="知识库服务正在启动…";setTimeout(load,1500)}}
 function showTab(which){curTab=which;["notes","search","drafts","links","review"].forEach(function(k){byId["t-"+k].classList.toggle("on",which===k)});byId.pane.style.display=which==="notes"?"flex":"none";byId.search.style.display=which==="search"?"flex":"none";byId.drafts.style.display=which==="drafts"?"flex":"none";byId.plinks.style.display=which==="links"?"flex":"none";byId.queue.style.display=which==="review"?"flex":"none";if(which==="drafts")loadDrafts();if(which==="links"){if(pCur!==""){loadPossible()}else{byId.phint.textContent="点击左侧目录中的笔记：这里会同时显示它的内容和可能相关的笔记。"}}if(which==="review")loadQueues()}
-byId["t-notes"].onclick=function(){showTab("notes")};byId["t-search"].onclick=function(){showTab("search")};byId["t-drafts"].onclick=function(){showTab("drafts")};byId["t-links"].onclick=function(){showTab("links")};
+byId["t-notes"].onclick=function(){showTab("notes")};byId["t-search"].onclick=function(){showTab("search")};byId["t-drafts"].onclick=function(){showTab("drafts")};byId["t-links"].onclick=function(){showTab("links")};byId["t-review"].onclick=function(){showTab("review")};
 async function loadVaults(){
   try{
     var j=await (await fetch("/api/vaults")).json();

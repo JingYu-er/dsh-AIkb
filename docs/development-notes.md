@@ -30,6 +30,20 @@
 
 ---
 
+## 2026-11-29 — 矛盾页签没有绑定点击
+
+**现象.** 点顶部「矛盾」没有任何反应，页面停在笔记列表；其他四个页签正常。
+
+**根因.** `scripts/kb-ui.html` 的页签绑定只写了 notes/search/drafts/links 四个。`showTab` 和 `loadQueues` 都已支持 review，但 `byId["t-review"].onclick` 漏了。
+
+**修复.** 补上 `byId["t-review"].onclick=function(){showTab("review")};`。
+
+**验证.** `tests/ui.test.ts` 新增断言：五个页签 id 都必须有 `.onclick`；`npm test` 406 pass。浏览器实测点击后 `#queue` 为 flex、`#t-review` class 含 `on`。
+
+**防线.** 测试按页签清单逐个检查绑定，新增页签忘接线也会红。
+
+---
+
 ## 2026-11-29 — 质量优先收尾：检索、维护与序列化的五个独立根因
 
 ### rerank 候选池只有 BM25，向量召回被省掉

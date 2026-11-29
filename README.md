@@ -14,7 +14,7 @@ auditor — never the engineer who reads the textbook for you.
 ## Status
 
 The read path, the compile loop and the global layer (map, facts, memory) are
-implemented and tested (405 unit tests):
+implemented and tested (406 unit tests):
 
 | Tool | Purpose |
 | --- | --- |

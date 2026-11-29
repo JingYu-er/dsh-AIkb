@@ -26,6 +26,13 @@ test('the page script parses and every byId key it uses is registered', () => {
   assert.deepEqual(missing, [], 'byId keys used without being registered: ' + missing.join(', '));
 });
 
+test('every header tab has a click handler', () => {
+  const html = readFileSync(join(root, 'scripts/kb-ui.html'), 'utf8');
+  for (const id of ['t-notes', 't-search', 't-drafts', 't-links', 't-review']) {
+    assert.match(html, new RegExp(`byId\\["${id}"\\]\\.onclick`), `${id} must be clickable`);
+  }
+});
+
 test('the client panel loads and renders without a browser', async () => {
   const captured: { factory?: (require: (id: string) => unknown) => any } = {};
   const sandbox: Record<string, unknown> = {
