@@ -60,8 +60,13 @@ test('the note workspace scripts load after the page script and parse', () => {
 
 test('the client panel loads and renders without a browser', async () => {
   const captured: { factory?: (require: (id: string) => unknown) => any } = {};
+  const timers: (() => void)[] = [];
   const sandbox: Record<string, unknown> = {
-    window: { __ModuleLoader__: { load: (definition: any) => { captured.factory = definition.factory; } } },
+    window: {
+      __ModuleLoader__: { load: (definition: any) => { captured.factory = definition.factory; } },
+      setTimeout: (fn: () => void) => { timers.push(fn); return timers.length; },
+      clearTimeout: () => {},
+    },
     console,
   };
   runInNewContext(readFileSync(join(root, 'client/kb-panel.js'), 'utf8'), sandbox);
@@ -167,12 +172,19 @@ test('the client panel loads and renders without a browser', async () => {
   assert.deepEqual(registered.map((entry) => entry.meta.id), ['dsh-aikb', 'dsh-aikb-settings']);
   assert.deepEqual(registered.map((entry) => entry.meta.name), ['conversation.view', 'settings.section']);
 
-  const page = renderNode(fakeReact.createElement(registered[0]!.component, {}));
+  const page = await renderWithHooks(registered[0]!.component);
   assert.match(page, /<iframe/);
   assert.match(page, /http:\/\/127\.0\.0\.1:7341\//);
   assert.match(page, /title="dsh-AIkb"/);
+  assert.match(page, /正在载入知识库/);
   assert.doesNotMatch(page, /在新页打开/, 'the host header must not be rendered');
 
+  timers.shift()!();
+  const retried = await renderWithHooks(registered[0]!.component);
+  assert.match(retried, /http:\/\/127\.0\.0\.1:7341\/\?r=1/);
+
+  states.length = 0;
+  effectSlots.length = 0;
   const settings = await renderWithHooks(registered[1]!.component);
   assert.match(settings, /知识库/);
   assert.match(settings, /允许写入/);

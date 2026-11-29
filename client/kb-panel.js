@@ -10,12 +10,29 @@ window.__ModuleLoader__.load({
     var API = '/api/v1/aikb';
 
     function KbPage() {
-      return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } },
+      var attemptState = React.useState(0);
+      var attempt = attemptState[0], setAttempt = attemptState[1];
+      var loadedState = React.useState(false);
+      var loaded = loadedState[0], setLoaded = loadedState[1];
+      React.useEffect(function () {
+        if (loaded || attempt >= 2) return undefined;
+        if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return undefined;
+        var timer = window.setTimeout(function () { setAttempt(attempt + 1); }, 5000);
+        return function () { window.clearTimeout(timer); };
+      }, [loaded, attempt]);
+      var src = attempt ? SRC + '?r=' + attempt : SRC;
+      return React.createElement('div', { style: { position: 'relative', display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } },
         React.createElement('iframe', {
-          src: SRC,
+          key: attempt,
+          src: src,
           title: 'dsh-AIkb',
+          onLoad: function () { setLoaded(true); },
+          onError: function () { if (!loaded && attempt < 2) setAttempt(attempt + 1); },
           style: { flex: 1, width: '100%', border: '0', background: '#14161a' },
-        }));
+        }),
+        loaded ? null : React.createElement('div', {
+          style: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', background: '#14161a', color: '#8b96a8', fontSize: 13 },
+        }, attempt >= 2 ? '知识库未载入，请切换页签重试' : '正在载入知识库…'));
     }
 
     // ---- settings page ---------------------------------------------------
