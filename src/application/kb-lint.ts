@@ -23,7 +23,7 @@ export interface LintFinding {
 }
 
 export interface LintReport {
-  readonly ok: true;
+  readonly ok: boolean;
   readonly vaultRoot: string;
   readonly notes: number;
   readonly findings: readonly LintFinding[];

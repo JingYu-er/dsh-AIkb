@@ -3,6 +3,8 @@ import { applyLinks } from '../application/kb-links.js';
 import type { ApplyReport } from '../application/kb-links.js';
 import { defineTool } from './definition.js';
 import type { SchemaNode } from './definition.js';
+import { renderFailure } from './report-error.js';
+import type { ReportFailure } from './report-error.js';
 
 export interface KbLinkApplyArgs {
   readonly vaultPath?: string;
@@ -15,6 +17,8 @@ export interface KbLinkApplyDeps {
   readonly resolveRoot: (explicit?: string) => string;
   readonly allowWrites: () => boolean;
 }
+
+type ApplyReportWithError = ApplyReport & { readonly error?: ReportFailure };
 
 const LINE_FEED = String.fromCharCode(10);
 
@@ -81,7 +85,8 @@ const OUTPUT_SCHEMA: SchemaNode = {
   },
 };
 
-function renderReport(report: ApplyReport): string {
+function renderReport(report: ApplyReportWithError): string {
+  if (report.error !== undefined) return renderFailure('link-apply', report.vaultRoot, report.error, 'kb_link_apply without confirm:true');
   const lines = [
     'link-apply: ' + report.applied + ' applied, ' + report.skipped + ' skipped, ' + report.pending + ' pending, '
       + report.rows.length + ' row(s) | ' + (report.confirm ? 'written' : 'preview; pass confirm:true to write') + ' | ' + report.elapsedMs + ' ms',
@@ -100,16 +105,16 @@ function renderReport(report: ApplyReport): string {
   return lines.join(LINE_FEED);
 }
 
-function failedReport(vaultRoot: string, error: unknown): ApplyReport & { error: { code: string; message: string } } {
+function failedReport(vaultRoot: string, error: unknown): ApplyReportWithError {
   const message = error instanceof Error ? error.message : String(error);
   const code = error instanceof Error && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
     ? (error as { code: string }).code
     : 'link-apply.failed';
-  return { ok: true, vaultRoot, confirm: false, applied: 0, skipped: 0, pending: 0, rows: [], warnings: [], elapsedMs: 0, error: { code, message } };
+  return { ok: false, vaultRoot, confirm: false, applied: 0, skipped: 0, pending: 0, rows: [], warnings: [], elapsedMs: 0, error: { code, message } };
 }
 
 export function createKbLinkApplyTool(deps: KbLinkApplyDeps) {
-  return defineTool<KbLinkApplyArgs, ApplyReport>({
+  return defineTool<KbLinkApplyArgs, ApplyReportWithError>({
     name: 'kb_link_apply',
     description:
       'Apply approved link queue rows: only rows whose why column is filled are processed. confirm:false (default) returns a per-row diff preview and writes nothing. confirm:true appends "- [[目标]] — why" to the end of the "## 关联" section of the source note that owns the queue (creating the section when absent), backs that note up to .wiki/backups/<ISO>-<flatten>.md first, logs the link, and marks the queue row [x].',

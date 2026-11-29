@@ -19,7 +19,7 @@ export interface LinkSuggestion {
 }
 
 export interface SuggestReport {
-  readonly ok: true;
+  readonly ok: boolean;
   readonly vaultRoot: string;
   readonly notes: number;
   readonly suggestions: readonly LinkSuggestion[];

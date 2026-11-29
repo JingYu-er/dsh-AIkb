@@ -106,7 +106,7 @@ export interface ClaimEntry extends Claim {
 }
 
 export interface ReviewRunReport {
-  readonly ok: true;
+  readonly ok: boolean;
   readonly vaultRoot: string;
   readonly notes: number;
   readonly queues: readonly ReviewQueueReport[];

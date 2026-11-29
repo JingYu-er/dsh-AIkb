@@ -3,6 +3,8 @@ import { reviewNotes } from '../application/kb-review.js';
 import type { ReviewRunReport } from '../application/kb-review.js';
 import { defineTool } from './definition.js';
 import type { SchemaNode } from './definition.js';
+import { renderFailure } from './report-error.js';
+import type { ReportFailure } from './report-error.js';
 
 export interface KbReviewArgs {
   readonly vaultPath?: string;
@@ -15,6 +17,8 @@ export interface KbReviewDeps {
   readonly resolveRoot: (explicit?: string) => string;
   readonly allowWrites: () => boolean;
 }
+
+type ReviewRunReportWithError = ReviewRunReport & { readonly error?: ReportFailure };
 
 const LINE_FEED = String.fromCharCode(10);
 const PREVIEW_LINES = 40;
@@ -89,7 +93,8 @@ const OUTPUT_SCHEMA: SchemaNode = {
   },
 };
 
-function renderReport(report: ReviewRunReport): string {
+function renderReport(report: ReviewRunReportWithError): string {
+  if (report.error !== undefined) return renderFailure('review', report.vaultRoot, report.error, 'kb_review without write:true');
   const lines = [
     'review: ' + report.queues.length + ' queue(s) from ' + report.notes + ' note(s) | ' + report.pending
       + ' pending verdict(s) | ' + (report.written ? 'queues written' : 'dry run; pass write:true to write queues')
@@ -111,13 +116,13 @@ function renderReport(report: ReviewRunReport): string {
   return lines.join(LINE_FEED);
 }
 
-function failedReport(vaultRoot: string, error: unknown): ReviewRunReport & { error: { code: string; message: string } } {
+function failedReport(vaultRoot: string, error: unknown): ReviewRunReportWithError {
   const message = error instanceof Error ? error.message : String(error);
   const code = error instanceof Error && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
     ? (error as { code: string }).code
     : 'review.failed';
   return {
-    ok: true,
+    ok: false,
     vaultRoot,
     notes: 0,
     pending: 0,
@@ -131,7 +136,7 @@ function failedReport(vaultRoot: string, error: unknown): ReviewRunReport & { er
 }
 
 export function createKbReviewTool(deps: KbReviewDeps) {
-  return defineTool<KbReviewArgs, ReviewRunReport>({
+  return defineTool<KbReviewArgs, ReviewRunReportWithError>({
     name: 'kb_review',
     description:
       'Detect contradiction candidates without editing anything: for one note (or the 5 most recently modified formal notes), rank the 3 most similar notes, extract the 2–3 claim-like statements from each, and write/merge review tables under inbox/review/<note-slug>.md with an empty 判定 column (冲突 / 细化 / 无关). Notes whose type is link or moc are steps/navigation and never get new candidates; merging keeps every filled verdict and drops only unfilled non-claim rows (a queue emptied that way is deleted). write:false (default) previews candidate counts and paths; formal notes are never modified.',

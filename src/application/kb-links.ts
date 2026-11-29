@@ -168,7 +168,7 @@ export interface QueueReport {
 }
 
 export interface ReviewReport {
-  readonly ok: true;
+  readonly ok: boolean;
   readonly vaultRoot: string;
   readonly notes: number;
   readonly candidates: number;
@@ -327,7 +327,7 @@ export interface ApplyRowReport {
 }
 
 export interface ApplyReport {
-  readonly ok: true;
+  readonly ok: boolean;
   readonly vaultRoot: string;
   readonly confirm: boolean;
   readonly applied: number;

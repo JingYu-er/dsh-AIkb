@@ -3,6 +3,8 @@ import { reviewLinks } from '../application/kb-links.js';
 import type { ReviewReport } from '../application/kb-links.js';
 import { defineTool } from './definition.js';
 import type { SchemaNode } from './definition.js';
+import { renderFailure } from './report-error.js';
+import type { ReportFailure } from './report-error.js';
 
 export interface KbLinkReviewArgs {
   readonly vaultPath?: string;
@@ -15,6 +17,8 @@ export interface KbLinkReviewDeps {
   readonly resolveRoot: (explicit?: string) => string;
   readonly allowWrites: () => boolean;
 }
+
+type ReviewReportWithError = ReviewReport & { readonly error?: ReportFailure };
 
 const LINE_FEED = String.fromCharCode(10);
 const PREVIEW_LINES = 40;
@@ -88,7 +92,8 @@ const OUTPUT_SCHEMA: SchemaNode = {
   },
 };
 
-function renderReport(report: ReviewReport): string {
+function renderReport(report: ReviewReportWithError): string {
+  if (report.error !== undefined) return renderFailure('link-review', report.vaultRoot, report.error, 'kb_link_review without write:true');
   const lines = [
     'link-review: ' + report.candidates + ' candidate(s) in ' + report.queues.length + ' queue(s) from ' + report.notes
       + ' note(s) | ' + report.rejected + ' rejected by direction | '
@@ -109,16 +114,16 @@ function renderReport(report: ReviewReport): string {
   return lines.join(LINE_FEED);
 }
 
-function failedReport(vaultRoot: string, error: unknown): ReviewReport & { error: { code: string; message: string } } {
+function failedReport(vaultRoot: string, error: unknown): ReviewReportWithError {
   const message = error instanceof Error ? error.message : String(error);
   const code = error instanceof Error && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
     ? (error as { code: string }).code
     : 'link-review.failed';
-  return { ok: true, vaultRoot, notes: 0, candidates: 0, rejected: 0, written: false, queues: [], preview: '', warnings: [], elapsedMs: 0, error: { code, message } };
+  return { ok: false, vaultRoot, notes: 0, candidates: 0, rejected: 0, written: false, queues: [], preview: '', warnings: [], elapsedMs: 0, error: { code, message } };
 }
 
 export function createKbLinkReviewTool(deps: KbLinkReviewDeps) {
-  return defineTool<KbLinkReviewArgs, ReviewReport>({
+  return defineTool<KbLinkReviewArgs, ReviewReportWithError>({
     name: 'kb_link_review',
     description:
       'Scan notes for link candidates (reusing kb_suggest_links similarity), filter them through the SCHEMA direction rules (thought→concept/source and moc→any allowed; source→source rejected; thought→thought and concept→concept flagged; max 8 per note; confidence below 0.25 dropped), and write review queues to inbox/links/<note-slug>.md with one row per candidate and an empty why column. Never edits formal notes. write:false (default) previews the plan.',

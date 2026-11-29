@@ -5,6 +5,8 @@ import { runIndex } from '../application/kb-index.js';
 import type { IndexReport } from '../application/kb-index.js';
 import { defineTool } from './definition.js';
 import type { SchemaNode } from './definition.js';
+import { renderFailure } from './report-error.js';
+import type { ReportFailure } from './report-error.js';
 
 export interface KbIndexArgs {
   readonly vaultPath?: string;
@@ -16,7 +18,7 @@ export interface KbIndexDeps {
   readonly allowWrites: () => boolean;
 }
 
-type IndexReportWithError = IndexReport & { readonly error?: { readonly code: string; readonly message: string } };
+type IndexReportWithError = IndexReport & { readonly error?: ReportFailure };
 
 const LINE_FEED = String.fromCharCode(10);
 const PREVIEW_LINES = 24;
@@ -54,14 +56,7 @@ const OUTPUT_SCHEMA: SchemaNode = {
 
 function renderReport(report: IndexReportWithError): string {
   if (report.error !== undefined) {
-    const lines = [
-      'index failed [' + report.error.code + ']: ' + report.error.message,
-      '  vault: ' + report.vaultRoot,
-    ];
-    if (report.error.code === 'kb.writes-disabled') {
-      lines.push('  hint: enable writes in the KB settings page, or call kb_index without write:true to preview.');
-    }
-    return lines.join(LINE_FEED);
+    return renderFailure('index', report.vaultRoot, report.error, 'kb_index without write:true');
   }
   const stats = report.stats;
   const byType = Object.entries(stats.byType).map(([type, count]) => type + ' ' + count).join(' · ');

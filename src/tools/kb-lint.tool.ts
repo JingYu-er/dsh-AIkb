@@ -3,6 +3,8 @@ import { runLint } from '../application/kb-lint.js';
 import type { LintFinding, LintReport } from '../application/kb-lint.js';
 import { defineTool } from './definition.js';
 import type { SchemaNode } from './definition.js';
+import { renderFailure } from './report-error.js';
+import type { ReportFailure } from './report-error.js';
 
 export interface KbLintArgs {
   readonly vaultPath?: string;
@@ -11,6 +13,8 @@ export interface KbLintArgs {
 export interface KbLintDeps {
   readonly resolveRoot: (explicit?: string) => string;
 }
+
+type LintReportWithError = LintReport & { readonly error?: ReportFailure };
 
 const LINE_FEED = String.fromCharCode(10);
 const RULE_ORDER = ['link.broken', 'link-missing-why', 'link-wrong-direction', 'link-flood', 'orphan', 'title.duplicate', 'concept.orphan', 'frontmatter.missing', 'frontmatter.type', 'review-pending'];
@@ -49,7 +53,8 @@ const OUTPUT_SCHEMA: SchemaNode = {
   },
 };
 
-function renderReport(report: LintReport): string {
+function renderReport(report: LintReportWithError): string {
+  if (report.error !== undefined) return renderFailure('lint', report.vaultRoot, report.error);
   const lines = [
     'lint: ' + report.notes + ' notes in ' + report.vaultRoot + ' | ' + report.elapsedMs + ' ms',
   ];
@@ -65,16 +70,16 @@ function renderReport(report: LintReport): string {
   return lines.join(LINE_FEED);
 }
 
-function failedReport(vaultRoot: string, error: unknown): LintReport & { error: { code: string; message: string } } {
+function failedReport(vaultRoot: string, error: unknown): LintReportWithError {
   const message = error instanceof Error ? error.message : String(error);
   const code = error instanceof Error && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
     ? (error as { code: string }).code
     : 'lint.failed';
-  return { ok: true, vaultRoot, notes: 0, findings: [], counts: { notes: 0 }, elapsedMs: 0, error: { code, message } };
+  return { ok: false, vaultRoot, notes: 0, findings: [], counts: { notes: 0 }, elapsedMs: 0, error: { code, message } };
 }
 
 export function createKbLintTool(deps: KbLintDeps) {
-  return defineTool<KbLintArgs, LintReport>({
+  return defineTool<KbLintArgs, LintReportWithError>({
     name: 'kb_lint',
     description:
       'Read-only hygiene report over the markdown notes: broken wikilinks, duplicate note titles, concept pages nobody links to, and notes missing YAML frontmatter or a type field. Never edits a file; use it before a kb_suggest_links pass to see where the graph is thin.',
