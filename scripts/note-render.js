@@ -406,6 +406,16 @@
 
       var displayMath = /^\s*(\$\$|\\\[)/.exec(line);
       if (displayMath) {
+        // `$$...$$` may close on the same line and be followed by text and
+        // another formula; only the first pair is a block, the rest stays inline.
+        var inlineClose = /^\s*\$\$([\s\S]+?)\$\$/.exec(line);
+        if (inlineClose && inlineClose[0].length < line.length) {
+          out.push('<div class="mathblock">' + renderMath(inlineClose[1], true, opts) + '</div>');
+          var rest = line.slice(inlineClose[0].length);
+          if (rest.trim() !== '') out.push('<p>' + renderInline(rest, opts) + '</p>');
+          i++;
+          continue;
+        }
         var close = displayMath[1] === '$$' ? /\$\$\s*$/ : /\\\]\s*$/;
         var tex = line.replace(/^\s*(\$\$|\\\[)/, '');
         var buf = [];

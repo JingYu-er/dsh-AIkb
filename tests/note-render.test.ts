@@ -92,6 +92,18 @@ test('display math on a text line renders as display math', () => {
   assert.equal(html.includes('math-src'), false, 'display math is not left as raw source');
 });
 
+test('a line starting with display math can continue with text and another formula', () => {
+  const R = renderer();
+  const md = '$$V_{+}=I_{b+}(R_{2}||R_{ic+})-V_{os}\\tag{9}$$可得：$$V_{o}^{\\prime}=A_{o}V_{os}\\tag{10}$$';
+  const html = R.render(md, {
+    math: (tex: string, display: boolean) => '<katex data-d="' + (display ? '1' : '0') + '">' + tex + '</katex>',
+  });
+  assert.equal((html.match(/data-d="1"/g) || []).length, 2, 'both display formulas render separately');
+  assert.ok(html.includes('可得：'), 'text between the formulas is preserved');
+  assert.ok(html.includes('\\tag{9}') && html.includes('\\tag{10}'), 'both tags survive');
+  assert.equal(html.includes('$$'), false, 'no raw $$ pair is left behind');
+});
+
 test('tables pass renderer options to their cells', () => {
   const R = renderer();
   const md = ['| a | b |', '| --- | --- |', '| [[目标]] | $x$ |'].join(NL);
