@@ -12,7 +12,7 @@ export interface KbDoctorArgs {
 
 export interface KbDoctorDeps {
   readonly resolveRoot: (explicit?: string) => string;
-  readonly allowWrites: boolean;
+  readonly allowWrites: () => boolean;
   /** Probe only: kb_doctor never installs anything. */
   readonly inspectPython?: () => Promise<PythonEnvReport>;
 }
@@ -242,7 +242,7 @@ export function createKbDoctorTool(deps: KbDoctorDeps) {
       try {
         root = deps.resolveRoot(args.vaultPath);
         const vaultFs = new NodeVaultFs(root);
-        const report = await runDoctor(vaultFs, { allowWrites: deps.allowWrites });
+        const report = await runDoctor(vaultFs, { allowWrites: deps.allowWrites() });
         const config = configSnapshot();
         const withConfig = config === undefined ? report : { ...report, config };
         if (deps.inspectPython === undefined) return withConfig;

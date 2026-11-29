@@ -22,7 +22,7 @@ export const DEFAULT_MODEL_DIR_NAME = 'multilingual-e5-small';
 export const DEFAULT_MODEL_URL = 'https://hf-mirror.com/Xenova/multilingual-e5-small/resolve/main';
 const MODEL_FILES: readonly OnnxModelFile[] = [
   { name: 'tokenizer.json', minBytes: 1_000_000 },
-  { name: 'model_quantized.onnx', minBytes: 50_000_000 },
+  { name: 'model_quantized.onnx', remote: 'onnx/model_quantized.onnx', minBytes: 50_000_000 },
 ];
 
 /**

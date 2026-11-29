@@ -8,8 +8,8 @@ import * as nodePath from 'node:path';
  *
  * One file is the single source of truth (~/.dsh-aikb/config.json): the settings page, the KB
  * panel and the agent tools all read the same document, so a change made in one surface is
- * visible in the others without a restart. The cordis patch config stays as an operator
- * override for pinned deployments; it wins over the file, never the other way round.
+ * visible in the others without a restart. The cordis patch config is a fallback for fields
+ * the file leaves unset; a value written to the file wins over the patch.
  *
  * Version 1 was a single vaultPath, and every path that mattered (venv, models, OCR graph) was
  * anchored under the working directory. Version 2 declares those anchors explicitly: multiple

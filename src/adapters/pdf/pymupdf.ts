@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import type { PageText, TocEntry } from '../../domain/chunking.js';
 import { DomainError } from '../../shared/result.js';
+import { explainPythonFailure } from './python-failure.js';
 
 export interface PdfExtraction {
   readonly pages: readonly PageText[];
@@ -63,7 +64,7 @@ export async function extractPdf(pdfPath: string, options: PdfExtractOptions): P
   if (options.maxPages !== undefined && options.maxPages > 0) args.push(String(options.maxPages));
   const result = await run(options.pythonPath, args, env, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   if (result.code !== 0) {
-    throw new DomainError('pdf.extract-failed', 'python exited ' + result.code + ': ' + (result.stderr || result.stdout.toString('utf8').slice(-800)));
+    throw new DomainError('pdf.extract-failed', explainPythonFailure('python exited ' + result.code + ': ' + (result.stderr || result.stdout.toString('utf8').slice(-800))));
   }
   let raw: RawExtraction;
   try {

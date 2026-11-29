@@ -20,7 +20,7 @@ export const DEFAULT_RERANK_DIR_NAME = 'bge-reranker-base';
 export const DEFAULT_RERANK_URL = 'https://hf-mirror.com/Xenova/bge-reranker-base/resolve/main';
 const MODEL_FILES: readonly OnnxModelFile[] = [
   { name: 'tokenizer.json', minBytes: 1_000_000 },
-  { name: 'model_quantized.onnx', minBytes: 200_000_000 },
+  { name: 'model_quantized.onnx', remote: 'onnx/model_quantized.onnx', minBytes: 200_000_000 },
 ];
 
 /**

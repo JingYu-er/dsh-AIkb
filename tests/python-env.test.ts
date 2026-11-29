@@ -100,6 +100,20 @@ test('bootstrap reports a missing system interpreter', async () => {
   assert.match(report.errors.join('\n'), /no bootstrap interpreter/);
 });
 
+
+test('Windows DLL load failures mention the VC++ redistributable', async () => {
+  const run: CommandRunner = async (_command, args) => {
+    if (args[0] === '-c' && args[1]?.includes('import pymupdf')) {
+      return failOutcome('DLL load failed while importing _fitz: The specified module could not be found.');
+    }
+    return failOutcome('ModuleNotFoundError');
+  };
+  const report = await ensurePythonEnv({ workspaceRoot: 'C:/ws' }, run);
+  assert.equal(report.ok, false);
+  assert.match(report.errors.join('\n'), /Visual C\+\+ 2015-2022 Redistributable/u);
+  assert.match(report.errors.join('\n'), /vc_redist\.x64\.exe/u);
+});
+
 test('default venv lives under .kb in the workspace', () => {
   assert.equal(defaultVenvPath('C:/ws').replace(/\\/g, '/'), 'C:/ws/.kb/venv');
 });

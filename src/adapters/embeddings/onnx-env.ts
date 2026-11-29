@@ -11,8 +11,16 @@ import {
 
 /** One file that must exist at a minimum size before the model counts as provisioned. */
 export interface OnnxModelFile {
+  /** Local file name under modelDir. */
   readonly name: string;
+  /** Path relative to modelUrl; defaults to name. Some exports keep the ONNX graph in a subdirectory. */
+  readonly remote?: string;
   readonly minBytes: number;
+}
+
+/** Join the model base URL with the file's remote path, preserving mirror subdirectories. */
+export function modelFileUrl(baseUrl: string, file: OnnxModelFile): string {
+  return baseUrl.trim().replace(/\/+$/, '') + '/' + (file.remote ?? file.name);
 }
 
 export interface OnnxEnvReport {
@@ -157,12 +165,11 @@ export async function ensureOnnxModelEnv(
       return { ok: false, pythonPath, modelDir, modelReady: false, tokenizersVersion: probed.tokenizers, onnxruntimeVersion: probed.onnxruntime, installed, downloaded, actions, errors };
     }
     mkdirSync(modelDir, { recursive: true });
-    const baseUrl = options.modelUrl.trim().replace(/\/+$/, '');
     for (const file of missing) {
       const target = nodePath.join(modelDir, file.name);
       try {
         actions.push('downloading ' + file.name);
-        await download(baseUrl + '/' + file.name, target);
+        await download(modelFileUrl(options.modelUrl, file), target);
         downloaded = true;
       } catch (error) {
         errors.push('download failed for ' + file.name + ': ' + (error instanceof Error ? error.message : String(error)));

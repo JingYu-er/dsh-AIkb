@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import * as nodePath from 'node:path';
+import { explainPythonFailure } from './python-failure.js';
 
 /** Where the interpreter that can import PyMuPDF came from. */
 export type PythonEnvSource = 'configured' | 'venv' | 'system' | 'bootstrapped' | 'none';
@@ -185,7 +186,7 @@ async function probe(run: CommandRunner, pythonPath: string, env: NodeJS.Process
       const version = outcome.stdout.trim();
       return { ok: true, version: version === '' ? 'unknown' : version, error: '' };
     }
-    return { ok: false, version: '', error: truncate(outcome.stderr || outcome.stdout || 'exit ' + outcome.code) };
+    return { ok: false, version: '', error: explainPythonFailure(truncate(outcome.stderr || outcome.stdout || 'exit ' + outcome.code)) };
   } catch (error) {
     return { ok: false, version: '', error: error instanceof Error ? error.message : String(error) };
   }

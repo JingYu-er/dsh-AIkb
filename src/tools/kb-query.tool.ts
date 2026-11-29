@@ -116,21 +116,26 @@ export interface KbQueryDeps {
   readonly resolveRoot: (explicit?: string) => string;
   /** Enabled only when the embedding model has been provisioned by kb_embed. */
   readonly prepareEmbedding?: () => Promise<EmbeddingEnvReport>;
-  readonly embedEnabled?: boolean;
+  readonly embedEnabled?: (() => boolean) | boolean;
   /** Workspace root used for the venv/temp directory; defaults to the vault root. */
   readonly workspaceRoot?: () => string;
   /** Widen queries with the vault's harvested bilingual pairs. Off by default: measured neutral. */
-  readonly glossaryExpansion?: boolean;
+  readonly glossaryExpansion?: (() => boolean) | boolean;
   /** Present only when kb_query may rerank; absent keeps the tool on BM25/vectors. */
   readonly prepareRerank?: () => Promise<RerankEnvReport>;
   /** Rerank every query without the caller asking. Off by default: it costs ~1-3 s per query. */
-  readonly rerankDefault?: boolean;
+  readonly rerankDefault?: (() => boolean) | boolean;
   /** Search markdown notes on every query unless the caller opts out. Default true. */
-  readonly notesLayerDefault?: boolean;
+  readonly notesLayerDefault?: (() => boolean) | boolean;
 }
 
 const LINE_FEED = String.fromCharCode(10);
 const VECTORS_DIR = '.wiki/index/vectors';
+
+/** Accept a boot-time boolean or a per-call getter so settings changes apply immediately. */
+function enabled(value: (() => boolean) | boolean | undefined, fallback: boolean): boolean {
+  return typeof value === 'function' ? value() : value ?? fallback;
+}
 // Vector hits are semantically right but page-imprecise (a match can land in the right section
 // yet 20 pages off), so they only fill the tail of the list: 1 slot for the default top-5, 2 for
 // top-8. Lexical pages therefore always keep the top spots.
@@ -416,7 +421,7 @@ export function createKbQueryTool(deps: KbQueryDeps) {
         const workspaceRoot = deps.workspaceRoot?.() ?? root;
         // Reranking never blocks search: a missing model or a timed-out process leaves the
         // lexical order untouched, and the hit list simply reports reranked: false.
-        const wantRerank = args.rerank ?? deps.rerankDefault === true;
+        const wantRerank = args.rerank ?? enabled(deps.rerankDefault, false);
         // One builder for both passes: the book list and the note list want the same model, and a
         // second probe would pay another Python start for nothing.
         const buildRerank = async (): Promise<((documents: readonly string[]) => Promise<readonly number[] | undefined>) | undefined> => {
@@ -445,7 +450,7 @@ export function createKbQueryTool(deps: KbQueryDeps) {
           notesRerank?: (documents: readonly string[]) => Promise<readonly number[] | undefined>;
           notesRerankBlend?: number;
         } = {};
-        const useNotes = args.notesLayer ?? deps.notesLayerDefault !== false;
+        const useNotes = args.notesLayer ?? enabled(deps.notesLayerDefault, true);
         if (useNotes) {
           if (args.notesWeight !== undefined) noteWindow.notesWeight = args.notesWeight;
           if (args.notesHubPenalty !== undefined) noteWindow.notesHubPenalty = args.notesHubPenalty;
@@ -454,7 +459,7 @@ export function createKbQueryTool(deps: KbQueryDeps) {
             const notesReranker = rerank ?? (await buildRerank());
             if (notesReranker !== undefined) noteWindow.notesRerank = notesReranker;
           }
-          if (args.notesEmbed === true && deps.embedEnabled !== false && deps.prepareEmbedding !== undefined) {
+          if (args.notesEmbed === true && enabled(deps.embedEnabled, true) && deps.prepareEmbedding !== undefined) {
             const noteEnv = await deps.prepareEmbedding().catch(() => undefined);
             if (noteEnv !== undefined && noteEnv.ok && noteEnv.modelReady) {
               const notesVectors = await ensureNoteVectors(new NodeVaultFs(root), {
@@ -484,13 +489,13 @@ export function createKbQueryTool(deps: KbQueryDeps) {
           .map((text) => text.trim())
           .filter((text) => text !== '')
           .slice(0, 5);
-        const vectors = deps.embedEnabled === false ? undefined : loadVectors(root);
+        const vectors = enabled(deps.embedEnabled, true) ? loadVectors(root) : undefined;
         const entities = await loadQueryEntities(root);
         const window = {
           // Learned pairs bridge a Chinese question to English books. Measured on 104 questions:
           // applying them to English queries cost a hit on the small English set, so the default
           // (deps.glossaryExpansion !== false) only widens queries that contain CJK characters.
-          glossary: deps.glossaryExpansion !== false && /[\u3400-\u9fff]/.test(args.query)
+          glossary: enabled(deps.glossaryExpansion, true) && /[\u3400-\u9fff]/.test(args.query)
             ? [...loadVaultGlossary(root), ...loadVaultSynonyms(root)]
             : [],
           ...(args.expand === undefined ? {} : { expand: args.expand }),

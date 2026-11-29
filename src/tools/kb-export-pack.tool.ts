@@ -13,7 +13,7 @@ export interface KbExportPackArgs {
 
 export interface KbExportPackDeps {
   readonly resolveRoot: (explicit?: string) => string;
-  readonly allowWrites: boolean;
+  readonly allowWrites: () => boolean;
   /** Configured pack directory; empty disables the default destination. */
   readonly packDir: () => string;
 }
@@ -127,7 +127,7 @@ export function createKbExportPackTool(deps: KbExportPackDeps) {
       } catch (error) {
         return refusalOf(error, 'kb.pack.failed');
       }
-      if (!deps.allowWrites) {
+      if (!deps.allowWrites()) {
         return refusal('kb.pack.read-only', 'allowWrites is false: enable it on the KB settings page (Configuration tab) before exporting a pack');
       }
       const configuredPackDir = deps.packDir();

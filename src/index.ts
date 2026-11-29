@@ -13,6 +13,7 @@ import type { PythonEnvReport } from './adapters/pdf/python-env.js';
 import { configFilePath, configMtime, loadConfig, resolveVaultPath, toolchainPaths, vaultGate } from './application/config-store.js';
 import type { KbConfig, KbConfigOverrides } from './application/config-store.js';
 import { handleSettingsApi, SETTINGS_ROUTE_PREFIX, type SettingsApiDeps } from './application/settings-api.js';
+import { cacheUntilOk } from './application/provision-cache.js';
 import { registerTool } from './tools/definition.js';
 import { createKbDoctorTool } from './tools/kb-doctor.tool.js';
 import { createKbEmbedTool } from './tools/kb-embed.tool.js';
@@ -192,7 +193,11 @@ export function apply(ctx: PluginContext, config: KbPluginConfig = {}): void {
     logBoot(bootRoot, 'apply-failed', 'tools service unavailable');
     throw new Error('dsh-AIkb: the tools service is unavailable; declare inject = ["tools"] (see src/index.ts)');
   }
-  const allowWrites = config.allowWrites === true;
+  /**
+   * Read the write gate per call, not at boot: the settings page flips allowWrites in the
+   * config file, and a captured boolean makes the toggle look broken until DSH restarts.
+   */
+  const allowWrites = (): boolean => configNow().allowWrites;
   /**
    * The config file is the source of truth and may change while DSH runs (settings page, panel).
    * Reload on mtime instead of holding one snapshot: a stale vault list is how the panel ends up
@@ -244,113 +249,103 @@ export function apply(ctx: PluginContext, config: KbPluginConfig = {}): void {
   const workspaceRoot = config.workspaceRoot !== undefined && config.workspaceRoot.trim() !== ''
     ? nodePath.resolve(config.workspaceRoot.trim())
     : process.cwd();
-  /** One bootstrap per process: probing is cheap, installing is not. */
-  let pythonEnvOnce: Promise<PythonEnvReport> | undefined;
-  const pythonEnv = (bootstrap: boolean): Promise<PythonEnvReport> => {
-    if (bootstrap && pythonEnvOnce !== undefined) return pythonEnvOnce;
-    const options = {
+  /** One bootstrap per process, but a failed bootstrap must be retryable. */
+  const pythonOptions = () => {
+    const current = configNow();
+    return {
       workspaceRoot,
-      pythonPath: config.pythonPath ?? '',
+      pythonPath: current.pythonPath,
       venvPath: config.venvPath ?? toolchain().venv,
-      mirrorUrl: config.pythonMirror ?? '',
-      bootstrap,
+      mirrorUrl: current.pythonMirror,
+      bootstrap: true,
     };
-    const pending = ensurePythonEnv(options);
-    if (bootstrap) pythonEnvOnce = pending;
-    return pending;
   };
+  const cachedPythonEnv = cacheUntilOk(() => ensurePythonEnv(pythonOptions()));
+  const pythonEnv = (bootstrap: boolean): Promise<PythonEnvReport> =>
+    bootstrap ? cachedPythonEnv() : ensurePythonEnv({ ...pythonOptions(), bootstrap: false });
 
-  /** RapidOCR is resolved once per process, like PyMuPDF. */
-  let ocrEnvOnce: Promise<OcrEnvReport> | undefined;
-  const ocrEnv = (): Promise<OcrEnvReport> => {
-    if (ocrEnvOnce !== undefined) return ocrEnvOnce;
-    const pending = ensureOcrEnv({
+  /** RapidOCR is resolved once per process, like PyMuPDF; a failure is retried next call. */
+  const ocrOptions = () => {
+    const current = configNow();
+    return {
       workspaceRoot,
-      pythonPath: config.pythonPath ?? '',
+      pythonPath: current.pythonPath,
       venvPath: config.venvPath ?? toolchain().venv,
-      mirrorUrl: config.pythonMirror ?? '',
+      mirrorUrl: current.pythonMirror,
       bootstrap: true,
-    });
-    ocrEnvOnce = pending;
-    return pending;
+    };
   };
+  const ocrEnv = cacheUntilOk(() => ensureOcrEnv(ocrOptions()));
+
   /** One 10.8 MB graph; fetched on the first OCR run, then reused. Missing it keeps v3 working. */
-  let ocrModelOnce: Promise<OcrModelReport> | undefined;
-  const ocrModel = (): Promise<OcrModelReport> => {
-    if (ocrModelOnce !== undefined) return ocrModelOnce;
-    const pending = ensureOcrModel({
-      workspaceRoot,
-      modelDir: config.ocrModelDir ?? toolchain().ocr,
-      modelUrl: config.ocrModelUrl ?? '',
-      bootstrap: true,
-    });
-    ocrModelOnce = pending;
-    return pending;
-  };
-  const ocrEnabled = config.ocrEnabled !== false;
+  const cachedOcrModel = cacheUntilOk(() => ensureOcrModel({
+    workspaceRoot,
+    modelDir: config.ocrModelDir ?? toolchain().ocr,
+    modelUrl: config.ocrModelUrl ?? '',
+    bootstrap: true,
+  }));
+  const ocrModel = (): Promise<OcrModelReport> => cachedOcrModel();
 
   /** The e5-small model is downloaded once per machine, like the venv. */
-  let embeddingEnvOnce: Promise<EmbeddingEnvReport> | undefined;
-  const embeddingEnv = (): Promise<EmbeddingEnvReport> => {
-    if (embeddingEnvOnce !== undefined) return embeddingEnvOnce;
-    const pending = ensureEmbeddingEnv({
+  const embeddingOptions = () => {
+    const current = configNow();
+    return {
       workspaceRoot,
-      pythonPath: config.pythonPath ?? '',
+      pythonPath: current.pythonPath,
       venvPath: config.venvPath ?? toolchain().venv,
-      mirrorUrl: config.pythonMirror ?? '',
+      mirrorUrl: current.pythonMirror,
       modelDir: config.embedModelDir ?? toolchain().embed,
       modelUrl: config.embedModelUrl ?? '',
       bootstrap: true,
-    });
-    embeddingEnvOnce = pending;
-    return pending;
+    };
   };
-  const embedEnabled = config.embedEnabled !== false;
+  const embeddingEnv = cacheUntilOk(() => ensureEmbeddingEnv(embeddingOptions()));
 
   /** Fetched on first reranked query, not at boot: most queries do not ask for it. */
-  let rerankEnvOnce: Promise<RerankEnvReport> | undefined;
-  const rerankEnv = (): Promise<RerankEnvReport> => {
-    if (rerankEnvOnce !== undefined) return rerankEnvOnce;
-    const pending = ensureRerankEnv({
+  const rerankOptions = () => {
+    const current = configNow();
+    return {
       workspaceRoot,
-      pythonPath: config.pythonPath ?? '',
+      pythonPath: current.pythonPath,
       venvPath: config.venvPath ?? toolchain().venv,
-      mirrorUrl: config.pythonMirror ?? '',
+      mirrorUrl: current.pythonMirror,
       modelDir: config.rerankModelDir ?? toolchain().rerank,
       modelUrl: config.rerankModelUrl ?? '',
       bootstrap: true,
-    });
-    rerankEnvOnce = pending;
-    return pending;
+    };
   };
-  const rerankEnabled = config.rerankEnabled === true;
+  const rerankEnv = cacheUntilOk(() => ensureRerankEnv(rerankOptions()));
 
   try {
     registerTool(ctx, createKbDoctorTool({ allowWrites, resolveRoot, inspectPython: () => pythonEnv(false) }));
     registerTool(ctx, createKbInventoryTool({ allowWrites, resolveRoot }));
     registerTool(ctx, createKbLintTool({ resolveRoot }));
-    registerTool(ctx, createKbCompileTool({ resolveRoot, allowWrites: () => allowWrites }));
-    registerTool(ctx, createKbPromoteTool({ resolveRoot, allowWrites: () => allowWrites, promoteDir: () => config.promoteDir }));
+    registerTool(ctx, createKbCompileTool({ resolveRoot, allowWrites }));
+    registerTool(ctx, createKbPromoteTool({ resolveRoot, allowWrites, promoteDir: () => configNow().promoteDir }));
     registerTool(ctx, createKbSuggestLinksTool({ resolveRoot }));
-    registerTool(ctx, createKbIndexTool({ allowWrites: () => allowWrites, resolveRoot }));
-    registerTool(ctx, createKbLinkReviewTool({ allowWrites: () => allowWrites, resolveRoot }));
-    registerTool(ctx, createKbLinkApplyTool({ allowWrites: () => allowWrites, resolveRoot }));
-    registerTool(ctx, createKbReviewTool({ allowWrites: () => allowWrites, resolveRoot }));
+    registerTool(ctx, createKbIndexTool({ allowWrites, resolveRoot }));
+    registerTool(ctx, createKbLinkReviewTool({ allowWrites, resolveRoot }));
+    registerTool(ctx, createKbLinkApplyTool({ allowWrites, resolveRoot }));
+    registerTool(ctx, createKbReviewTool({ allowWrites, resolveRoot }));
     registerTool(ctx, createKbMapTool({ resolveRoot }));
-    registerTool(ctx, createKbFactsTool({ allowWrites: () => allowWrites, resolveRoot }));
- registerTool(ctx, createKbMemoryTool({ resolveRoot }));
+    registerTool(ctx, createKbFactsTool({ allowWrites, resolveRoot }));
+    registerTool(ctx, createKbMemoryTool({ resolveRoot }));
     registerTool(
       ctx,
       createKbIngestTool({
         allowWrites,
         resolveRoot,
         preparePython: () => pythonEnv(true),
-        pythonLibPath: config.pythonLibPath ?? '',
+        pythonLibPath: () => configNow().pythonLibPath,
         workspaceRoot,
-        ocrWorkers: config.ocrWorkers !== undefined && config.ocrWorkers > 0 ? config.ocrWorkers : 4,
-        ...(config.ocrEnabled === false ? {} : { prepareOcr: () => ocrEnv(), prepareOcrModel: () => ocrModel() }),
+        ocrWorkers: () => configNow().ocrWorkers,
+        prepareOcr: () => ocrEnv(),
+        prepareOcrModel: () => ocrModel(),
+        ocrEnabled: () => configNow().ocrEnabled,
         ...(config.ocrMaxPages !== undefined ? { ocrMaxPages: config.ocrMaxPages } : {}),
-        ...(embedEnabled ? { prepareEmbedding: () => embeddingEnv(), autoEmbed: config.embedOnIngest !== false } : {}),
+        prepareEmbedding: () => embeddingEnv(),
+        embedEnabled: () => configNow().embedEnabled,
+        autoEmbed: () => configNow().embedOnIngest,
       }),
     );
     registerTool(
@@ -358,12 +353,12 @@ export function apply(ctx: PluginContext, config: KbPluginConfig = {}): void {
       createKbQueryTool({
         resolveRoot,
         workspaceRoot: () => workspaceRoot,
-        embedEnabled,
+        embedEnabled: () => configNow().embedEnabled,
         glossaryExpansion: config.glossaryExpansion !== false,
-        ...(embedEnabled ? { prepareEmbedding: () => embeddingEnv() } : {}),
+        prepareEmbedding: () => embeddingEnv(),
         prepareRerank: () => rerankEnv(),
-        rerankDefault: rerankEnabled,
-        notesLayerDefault: config.notesLayer !== false,
+        rerankDefault: () => configNow().rerankEnabled,
+        notesLayerDefault: () => configNow().notesLayer,
       }),
     );
     registerTool(
@@ -371,7 +366,7 @@ export function apply(ctx: PluginContext, config: KbPluginConfig = {}): void {
       createKbEmbedTool({
         resolveRoot,
         workspaceRoot: () => workspaceRoot,
-        allowWrites: () => allowWrites,
+        allowWrites,
         prepareEmbedding: () => embeddingEnv(),
       }),
     );
@@ -394,8 +389,8 @@ export function apply(ctx: PluginContext, config: KbPluginConfig = {}): void {
         queueDir: () => nodePath.join(toolchain().root, 'jobs'),
       }),
     );
-    registerTool(ctx, createKbHistoryTool({ resolveRoot, allowWrites: () => allowWrites }));
-    registerTool(ctx, createKbFeedbackTool({ resolveRoot, allowWrites: () => allowWrites }));
+    registerTool(ctx, createKbHistoryTool({ resolveRoot, allowWrites }));
+    registerTool(ctx, createKbFeedbackTool({ resolveRoot, allowWrites }));
   } catch (error) {
     logBoot(workspaceRoot, 'apply-failed', error instanceof Error ? error.message : String(error));
     throw error;
@@ -410,7 +405,7 @@ export function apply(ctx: PluginContext, config: KbPluginConfig = {}): void {
   try {
     const settingsDeps: SettingsApiDeps = {
       overrides: () => configOverrides,
-      allowWrites: () => allowWrites,
+      allowWrites,
       // An empty address means the vault this session would use, same as the tools.
       vaultFor: (address) => (address !== '' ? resolveVaultPath(configNow(), address) : resolveRoot()),
       // The page queues jobs through the same directory the kb_jobs tool reads.

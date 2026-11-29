@@ -85,7 +85,7 @@ async function makePackRoot(): Promise<string> {
 function packTool(root: string, configuredPackDir: string, allowWrites = true) {
   return createKbExportPackTool({
     resolveRoot: (explicit?: string) => explicit ?? root,
-    allowWrites,
+    allowWrites: () => allowWrites,
     packDir: () => configuredPackDir,
   });
 }

@@ -295,6 +295,33 @@ test('saveConfig writes atomically, reloads identically, and rejects stale or re
   }
 });
 
+test('the config file wins over a stale cordis patch', () => {
+  const dir = makeTemp('kb-config-precedence-');
+  const vault = nodePath.join(dir, 'vault');
+  mkdirSync(vault, { recursive: true });
+  try {
+    withConfigFile(dir, () => {
+      writeFileSync(
+        configFilePath(),
+        JSON.stringify({
+          version: 2,
+          vaults: [{ id: 'main', name: 'Main', dir: vault }],
+          activeVault: 'main',
+          allowWrites: true,
+          pythonPath: 'file-python',
+          promoteDir: 'notes/阅读笔记',
+        }),
+      );
+      const loaded = loadConfig({ allowWrites: false, pythonPath: 'patch-python', promoteDir: 'patch-dir' });
+      assert.equal(loaded.config.allowWrites, true);
+      assert.equal(loaded.config.pythonPath, 'file-python');
+      assert.equal(loaded.config.promoteDir, 'notes/阅读笔记');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('validateConfig rejects empty and relative answers without touching disk', () => {
   const dir = makeTemp('kb-config-validate-');
   try {

@@ -13,7 +13,7 @@ export interface KbInventoryArgs {
 
 export interface KbInventoryDeps {
   readonly resolveRoot: (explicit?: string) => string;
-  readonly allowWrites: boolean;
+  readonly allowWrites: () => boolean;
 }
 
 const LINE_FEED = String.fromCharCode(10);
@@ -100,7 +100,7 @@ export function createKbInventoryTool(deps: KbInventoryDeps) {
       let root = '(unresolved)';
       try {
         root = deps.resolveRoot(args.vaultPath);
-        if (args.write === true && !deps.allowWrites) {
+        if (args.write === true && !deps.allowWrites()) {
           throw new Error('kb.writes-disabled: enable allowWrites in the plugin config to write .wiki/books.jsonl');
         }
         const vaultFs = new NodeVaultFs(root);

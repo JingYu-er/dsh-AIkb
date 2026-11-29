@@ -27,10 +27,10 @@ export interface KbIngestArgs {
 
 export interface KbIngestDeps {
   readonly resolveRoot: (explicit?: string) => string;
-  readonly allowWrites: boolean;
+  readonly allowWrites: () => boolean;
   /** Probes the interpreter and, when needed, creates the venv and installs PyMuPDF. */
   readonly preparePython: () => Promise<PythonEnvReport>;
-  readonly pythonLibPath: string;
+  readonly pythonLibPath: () => string;
   /** Root that owns .kb/ and temp/ (the OCR journal); not the vault itself. */
   readonly workspaceRoot: string;
   /** Resolves RapidOCR (installing it on first use); absent turns the OCR fallback off. */
@@ -40,8 +40,12 @@ export interface KbIngestDeps {
   /** Resolves the e5 model; when present (and autoEmbed is not false) new books are embedded in the same call. */
   readonly prepareEmbedding?: () => Promise<EmbeddingEnvReport>;
   /** Set false to leave embedding to an explicit kb_embed call. */
-  readonly autoEmbed?: boolean;
-  readonly ocrWorkers: number;
+  readonly autoEmbed?: (() => boolean) | boolean;
+  /** Gate OCR at execution time so a settings-page toggle applies without a restart. */
+  readonly ocrEnabled?: () => boolean;
+  /** Gate auto-embedding at execution time, for the same reason. */
+  readonly embedEnabled?: () => boolean;
+  readonly ocrWorkers: number | (() => number);
   /** Page cap per book for the first OCR experiment; absent means the whole book. */
   readonly ocrMaxPages?: number;
 }
@@ -207,7 +211,7 @@ export function createKbIngestTool(deps: KbIngestDeps) {
       let root = '(unresolved)';
       try {
         root = deps.resolveRoot(args.vaultPath);
-        if (!deps.allowWrites) throw new DomainError('kb.writes-disabled', 'enable allowWrites in the plugin config to write the index');
+        if (!deps.allowWrites()) throw new DomainError('kb.writes-disabled', 'enable allowWrites in the plugin config to write the index');
         const python = await deps.preparePython();
         if (!python.ok) {
           throw new DomainError(
@@ -217,7 +221,8 @@ export function createKbIngestTool(deps: KbIngestDeps) {
         }
         let ocrInfo: IngestReport['ocr'];
         let ocr: ((entry: IngestEntry) => Promise<ExtractedBook | undefined>) | undefined;
-        if (deps.prepareOcr !== undefined) {
+        const ocrWanted = deps.ocrEnabled === undefined || deps.ocrEnabled();
+        if (ocrWanted && deps.prepareOcr !== undefined) {
           const ocrEnv = await deps.prepareOcr();
           ocrInfo = {
             ok: ocrEnv.ok,
@@ -235,7 +240,8 @@ export function createKbIngestTool(deps: KbIngestDeps) {
             if (model.ok) recModelPath = model.path;
           }
           const pythonPath = ocrEnv.pythonPath;
-          const workers = deps.ocrWorkers;
+          const configuredWorkers = typeof deps.ocrWorkers === 'function' ? deps.ocrWorkers() : deps.ocrWorkers;
+          const workers = configuredWorkers > 0 ? configuredWorkers : 4;
           const maxPages = deps.ocrMaxPages;
           ocr = async (entry: IngestEntry): Promise<ExtractedBook> => {
             const outcome = await ocrPdf({
@@ -272,7 +278,7 @@ export function createKbIngestTool(deps: KbIngestDeps) {
           fs,
           (entry) => extractPdf(nativePath(root, entry.path), {
             pythonPath: python.pythonPath,
-            pythonLibPath: deps.pythonLibPath,
+            pythonLibPath: deps.pythonLibPath(),
           }),
           {
             limit: args.limit,
@@ -284,13 +290,15 @@ export function createKbIngestTool(deps: KbIngestDeps) {
         );
         let embed: IngestReport['embed'];
         const fresh = report.books.some((book) => book.error === undefined && !book.skipped);
-        if (deps.prepareEmbedding !== undefined && deps.autoEmbed !== false && report.ok && fresh) {
+        const autoEmbed = typeof deps.autoEmbed === 'function' ? deps.autoEmbed() : deps.autoEmbed !== false;
+        const embeddingWanted = deps.embedEnabled === undefined || deps.embedEnabled();
+        if (deps.prepareEmbedding !== undefined && autoEmbed && embeddingWanted && report.ok && fresh) {
           try {
             const pass = await runEmbedPass(
               {
                 resolveRoot: deps.resolveRoot,
                 workspaceRoot: () => deps.workspaceRoot,
-                allowWrites: () => deps.allowWrites,
+                allowWrites: () => deps.allowWrites(),
                 prepareEmbedding: deps.prepareEmbedding,
               },
               { vaultPath: root, onlyShas: report.books.filter((book) => book.error === undefined && !book.skipped).map((book) => book.sha256) },
