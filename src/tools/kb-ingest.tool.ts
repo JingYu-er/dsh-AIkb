@@ -13,6 +13,7 @@ import { emptyIngestReport, runIngest } from '../application/kb-ingest.js';
 import type { ExtractedBook, IngestEntry, IngestReport } from '../application/kb-ingest.js';
 import { DomainError } from '../shared/result.js';
 import { runEmbedPass } from './embed-runner.js';
+import { refreshMapIfPresent } from './kb-map.tool.js';
 import type { SchemaNode } from './definition.js';
 import { defineTool } from './definition.js';
 
@@ -112,6 +113,15 @@ const OUTPUT_SCHEMA: SchemaNode = {
         error: { type: 'string' },
       },
     },
+    map: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        docs: { type: 'integer', required: true },
+        entities: { type: 'integer', required: true },
+        error: { type: 'string' },
+      },
+    },
     books: {
       type: 'array',
       required: true,
@@ -164,6 +174,10 @@ function renderReport(report: IngestReport): string {
   if (report.embed !== undefined) {
     lines.push('embed: ' + report.embed.books + ' book(s), ' + report.embed.chunks + ' chunk(s) in ' + report.embed.elapsedMs + ' ms'
       + (report.embed.error === undefined ? '' : ' — ' + report.embed.error));
+  }
+  if (report.map !== undefined) {
+    lines.push('map: ' + report.map.docs + ' doc(s), ' + report.map.entities + ' entities'
+      + (report.map.error === undefined ? '' : ' — ' + report.map.error));
   }
   lines.push('ingested ' + report.totals.books + ' book(s): ' + report.totals.pages + ' pages, ' + report.totals.chunks + ' chunks, ~' + report.totals.tokens + ' tokens');
   for (const book of report.books.slice(0, 10)) {
@@ -293,11 +307,23 @@ export function createKbIngestTool(deps: KbIngestDeps) {
             embed = { books: 0, chunks: 0, upToDate: 0, elapsedMs: 0, error: error instanceof Error ? error.message : String(error) };
           }
         }
+        let map: IngestReport['map'];
+        if (report.ok && fresh) {
+          try {
+            const rebuilt = await refreshMapIfPresent(root);
+            if (rebuilt !== undefined && rebuilt.ok) map = { docs: rebuilt.docCount ?? 0, entities: rebuilt.entityCount ?? 0 };
+            else if (rebuilt !== undefined) map = { docs: 0, entities: 0, error: rebuilt.error?.message ?? 'map rebuild failed' };
+          } catch (error) {
+            // The text index is already written; a stale map is recoverable with kb_map build.
+            map = { docs: 0, entities: 0, error: error instanceof Error ? error.message : String(error) };
+          }
+        }
         return {
           ...report,
           python: { pythonPath: python.pythonPath, source: python.source, venvPath: python.venvPath, bootstrapped: python.bootstrapped },
           ...(ocrInfo !== undefined ? { ocr: ocrInfo } : {}),
           ...(embed !== undefined ? { embed } : {}),
+          ...(map !== undefined ? { map } : {}),
         };
       } catch (error) {
         return emptyIngestReport(root, error);

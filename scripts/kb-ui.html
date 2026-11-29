@@ -72,8 +72,9 @@ article{border:1px solid #2a2e36;border-radius:8px;padding:10px;margin:10px 0;ba
 #qreport:empty{display:none}
 #qreport{white-space:pre-wrap;font:12px/1.6 ui-monospace,Consolas,monospace;background:#191d24;border:1px solid #2a2e36;border-radius:8px;padding:10px;margin:0;color:#9fd0a8}
 #vaultsel{margin-left:14px;padding:2px 6px;background:#1b1f26;border:1px solid #333a45;border-radius:6px;color:#c3ccda;font:12px/1.6 system-ui;max-width:220px}
+#maint{display:inline-block;min-width:150px;margin-left:10px;color:#7d8798;font-size:11px;white-space:nowrap;text-align:right;visibility:hidden}
 </style>
-<header><b>dsh-AIkb</b><span class="tab on" id="t-notes">笔记</span><span class="tab" id="t-search">检索</span><span class="tab" id="t-drafts">草稿</span><span class="tab" id="t-links">入链</span><span class="tab" id="t-review">矛盾</span><select id="vaultsel" title="切换知识库"></select><span id="status" style="margin-left:auto;color:#7d8798;font-size:12px"></span></header>
+<header><b>dsh-AIkb</b><span class="tab on" id="t-notes">笔记</span><span class="tab" id="t-search">检索</span><span class="tab" id="t-drafts">草稿</span><span class="tab" id="t-links">入链</span><span class="tab" id="t-review">矛盾</span><select id="vaultsel" title="切换知识库"></select><span id="status" style="margin-left:auto;color:#7d8798;font-size:12px"></span><span id="maint" aria-live="polite"></span></header>
 <main>
   <aside id="side"><input id="filter" placeholder="过滤笔记…"><div id="tree"></div></aside>
   <div class="split" data-el="side" data-dir="l"></div>
@@ -123,7 +124,7 @@ var NL=String.fromCharCode(10);
 window.onerror=function(m,src,line,col){var s=document.getElementById("status");if(s){s.textContent="脚本错误: "+m+" @"+line+":"+col;s.style.color="#d98a8a"}};
 var notes=[],current="",expanded={},tree=null,currentMtime=0,dCur={kind:"",path:""};
 var byId={};
-["tree","editor","path","save","status","filter","q","hits","search","pane","links","drafts","dlist","dtext","dreport","dpath","dcompile","dpreview","dconfirm","withNotes","t-notes","t-search","t-drafts","t-links","t-review","queue","qlist","qview","qpath","qhint","qtexts","qnewname","qnewtext","qoldname","qoldtext","qrows","qreport","qscanreview","qarchive","qscanlimit","qshowall","qjudge","qjudgeai","plinks","pview","ppath","ptext","pside","phint","pcands","preport","prefresh","vaultsel","histbtn","histrow","histsel","histload","histrestore","histmsg","fb"].forEach(function(id){byId[id]=document.getElementById(id)});
+["tree","editor","path","save","status","filter","q","hits","search","pane","links","drafts","dlist","dtext","dreport","dpath","dcompile","dpreview","dconfirm","withNotes","t-notes","t-search","t-drafts","t-links","t-review","queue","qlist","qview","qpath","qhint","qtexts","qnewname","qnewtext","qoldname","qoldtext","qrows","qreport","qscanreview","qarchive","qscanlimit","qshowall","qjudge","qjudgeai","plinks","pview","ppath","ptext","pside","phint","pcands","preport","prefresh","vaultsel","histbtn","histrow","histsel","histload","histrestore","histmsg","fb","maint"].forEach(function(id){byId[id]=document.getElementById(id)});
 function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;")}
 var WIDTH_KEY="kbUiWidths";
 function savedWidths(){try{return JSON.parse(localStorage.getItem(WIDTH_KEY)||"{}")}catch(e){return {}}}
@@ -289,5 +290,50 @@ async function loadPossible(){if(pCur==="")return;byId.phint.textContent="正在
 function renderPCands(){byId.pcands.innerHTML=pRows.map(function(row,i){return '<div class="qrow"><div class="c"><b>[['+esc(row.target)+']]</b> · '+esc(String(row.confidence))+(row.direction?" · "+esc(row.direction):"")+(row.warning?" · "+esc(row.warning):"")+'</div><input type="text" class="pwhy" data-i="'+i+'" placeholder="why（写清为什么这两篇该连）"><button data-a="plink" data-i="'+i+'">加入关联</button></div>'}).join("")}
 byId.prefresh.onclick=function(){loadPossible()};
 byId.pcands.addEventListener("click",async function(e){var btn=e.target.closest("button[data-a=plink]");if(!btn)return;var i=Number(btn.getAttribute("data-i"));var row=pRows[i];if(!row)return;var input=byId.pcands.querySelector('.pwhy[data-i="'+i+'"]');var why=input?input.value.trim():"";if(!why){byId.preport.textContent="why 为空：这一条不写入（链接不是凑数量）";return}btn.disabled=true;try{var r=await (await fetch("/api/possible/apply",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({path:pCur,target:row.target,why:why})})).json();if(!r.ok){byId.preport.textContent="写入失败："+(r.error||"");btn.disabled=false;return}byId.preport.textContent="已写入 "+pCur+" → [["+row.target+"]]（备份 "+r.backup+"）";await selectPNote(pCur)}catch(err){byId.preport.textContent="写入失败";btn.disabled=false}});
-load();loadVaults();
+var maintTimer=null;
+var maintWanted="";
+var maintShown="";
+var maintShowTimer=null;
+function applyMaint(){
+  if(maintWanted===maintShown)return;
+  maintShown=maintWanted;
+  byId.maint.textContent=maintWanted;
+  byId.maint.style.visibility=maintWanted?"visible":"hidden";
+}
+function wantMaint(text){
+  maintWanted=text||"";
+  if(maintWanted===""){
+    if(maintShowTimer){clearTimeout(maintShowTimer);maintShowTimer=null}
+    applyMaint();return;
+  }
+  if(maintShown!==""||maintShowTimer!==null){applyMaint();return}
+  maintShowTimer=setTimeout(function(){maintShowTimer=null;applyMaint()},350);
+}
+function pollMaintenance(){
+  if(maintTimer){clearTimeout(maintTimer);maintTimer=null}
+  fetch("/api/maintenance").then(function(r){return r.json()}).then(function(j){
+    if(!j||!j.ok){wantMaint("");return}
+    if(j.phase==="checking"){wantMaint("正在检查更新");maintTimer=setTimeout(pollMaintenance,700);return}
+    if(j.phase==="working"){wantMaint("正在更新"+(j.todo>0?" · "+j.todo+" 本":""));maintTimer=setTimeout(pollMaintenance,900);return}
+    if(j.phase==="error"){
+      wantMaint("更新未完成 · 点击重试");
+      byId.maint.style.cursor="pointer";
+      byId.maint.onclick=function(){
+        if(maintTimer){clearTimeout(maintTimer);maintTimer=null}
+        byId.maint.style.cursor="";byId.maint.onclick=null;wantMaint("");checkMaintenance();
+      };
+      maintTimer=setTimeout(function(){byId.maint.style.cursor="";byId.maint.onclick=null;wantMaint("")},8000);
+      return;
+    }
+    byId.maint.style.cursor="";byId.maint.onclick=null;wantMaint("");
+  }).catch(function(){wantMaint("")});
+}
+function checkMaintenance(){
+  fetch("/api/maintenance",{method:"POST"}).then(function(r){return r.json()}).then(function(j){
+    if(!j||!j.ok)return;
+    if(j.phase==="checking"){wantMaint("正在检查更新");pollMaintenance()}
+    else if(j.phase==="working"){wantMaint("正在更新"+(j.todo>0?" · "+j.todo+" 本":""));pollMaintenance()}
+  }).catch(function(){setTimeout(checkMaintenance,1500)});
+}
+load();loadVaults();checkMaintenance();
 </script></html>

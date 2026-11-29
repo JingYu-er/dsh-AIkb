@@ -441,6 +441,8 @@ test('AI names, bracket definitions and their aliases survive extraction; refere
             'GraphRAG 支持多跳问答。',
             'GPT-4 是生成模型。',
             'GPT-4 在 2023 年发布。',
+            'Abstract The use of retrieval-augmented generation (RAG) is common.',
+            'Introduction Retrieval augmented generation (RAG) is broad.',
           ].join('\n'),
         },
         { page: 2, section: 'References', text: 'RAG. arXiv:2005.11401.\nSelf-RAG. arXiv:2310.11511.' },
@@ -457,6 +459,11 @@ test('AI names, bracket definitions and their aliases survive extraction; refere
     const rag = map.entities.find((entity) => entity.id === 'rag');
     assert.ok(rag);
     assert.ok(rag.aliases.some((alias) => alias.toLowerCase().includes('retrieval-augmented')));
+    assert.equal(
+      rag.aliases.some((alias) => /^(?:abstract|introduction)\b/iu.test(alias)),
+      false,
+      'a sentence before the parenthesis must not become an alias',
+    );
     assert.equal(rag.mentions.some((mention) => mention.locator === 2), false);
   } finally {
     await cleanup(root);

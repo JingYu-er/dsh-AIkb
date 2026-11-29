@@ -116,6 +116,8 @@ export interface KbMemoryReport {
   readonly applied?: boolean;
   readonly mergedInto?: string;
   readonly added?: boolean;
+  /** add: the stored item's id (the surviving id when the item merged into an existing one). */
+  readonly id?: string;
   readonly note?: string;
   readonly summary?: string;
 }
@@ -536,6 +538,7 @@ export function createKbMemoryTool(deps: KbMemoryDeps) {
           applied: { type: 'boolean' },
           mergedInto: { type: 'string' },
           added: { type: 'boolean' },
+          id: { type: 'string' },
           note: { type: 'string' },
           summary: { type: 'string' },
         },
@@ -708,6 +711,7 @@ export function createKbMemoryTool(deps: KbMemoryDeps) {
             vaultRoot: root,
             ...summaryOf(applied ? plan.items : result.items),
             added: result.added,
+            id: result.mergedInto ?? item.id,
             ...(result.mergedInto === undefined ? {} : { mergedInto: result.mergedInto }),
             applied,
             actions,

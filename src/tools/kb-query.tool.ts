@@ -503,20 +503,17 @@ export function createKbQueryTool(deps: KbQueryDeps) {
           ...(vectors === undefined ? {} : { vectors }),
           ...(entities.length === 0 ? {} : { entities }),
         };
-        // Reranking supersedes the vector tail slots: the cross-encoder compares the query with each
-        // passage directly, so spending 1-2 s on a query embedding and then ignoring its hits is waste.
-        if (rerank !== undefined) {
+        // Quality first: reranking gets both recall lists (BM25 + vectors), so the query embedding
+        // still runs. The old shortcut skipped it to save 1-2 s, which meant rerank could only
+        // reorder lexical hits and lost every paraphrase/cross-language match. A fused multi-phrasing
+        // query without rerank still skips the tail; its RRF list already fills every slot.
+        const needsQueryVector = vectors !== undefined
+          && deps.prepareEmbedding !== undefined
+          && (rerank !== undefined || extraQueries.length === 0);
+        if (!needsQueryVector) {
           return await runQuery(new NodeVaultFs(root), args.query, args.topK ?? 8, window);
         }
-        // A fused list is built from full questions and already fills every slot, so the vector
-        // tail would only displace better-ranked pages; skip the query embedding entirely.
-        if (extraQueries.length > 0) {
-          return await runQuery(new NodeVaultFs(root), args.query, args.topK ?? 8, window);
-        }
-        if (vectors === undefined || deps.prepareEmbedding === undefined) {
-          return await runQuery(new NodeVaultFs(root), args.query, args.topK ?? 8, window);
-        }
-        // A failed probe (no model yet) must not break search: fall back to BM25 silently.
+        // A failed probe (no model yet) must not break search: fall back to BM25 + rerank silently.
         const env = await deps.prepareEmbedding().catch(() => undefined);
         if (env === undefined || !env.ok || !env.modelReady) {
           return await runQuery(new NodeVaultFs(root), args.query, args.topK ?? 8, window);
@@ -529,7 +526,7 @@ export function createKbQueryTool(deps: KbQueryDeps) {
         });
         return await runQuery(new NodeVaultFs(root), args.query, args.topK ?? 8, {
           ...window,
-          vectorShare: VECTOR_SHARE,
+          ...(rerank === undefined ? { vectorShare: VECTOR_SHARE } : {}),
           ...(queryVector === undefined ? {} : { queryVector }),
         });
       } catch (error) {

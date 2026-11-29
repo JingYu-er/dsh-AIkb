@@ -27,6 +27,21 @@ test('skips pairs that are already linked', async () => {
   assert.equal(report.suggestions.some((entry) => entry.from === 'c.md' && entry.to === 'a'), false);
 });
 
+test('two short notes on one subject still pair on a small vault', async () => {
+  const files: Record<string, string> = {
+    '学习/笔记/rag.md': '# RAG\n\n检索增强生成把检索结果放进上下文，减少模型幻觉。',
+    '学习/笔记/graphrag.md': '# GraphRAG\n\nGraphRAG 用知识图谱组织检索增强生成，支持多跳问答。',
+    'x.md': '# 吉他\n\n每天练习音阶与和弦。',
+  };
+  const fs = {
+    listFiles: async () => Object.keys(files).map((relPath) => ({ relPath })),
+    readText: async (relPath: string) => files[relPath] ?? '',
+  };
+  const report = await suggestLinks(fs, '/vault');
+  const pair = report.suggestions.find((entry) => entry.from.includes('rag.md') && entry.to.includes('graphrag'));
+  assert.ok(pair !== undefined, JSON.stringify(report.suggestions));
+});
+
 test('unrelated notes are not suggested', async () => {
   const report = await suggestLinks(fakeFs, '/vault');
   assert.equal(report.suggestions.some((entry) => entry.to === '\u5409\u4ed6\u7ec3\u4e60'), false);

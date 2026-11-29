@@ -14,7 +14,7 @@ auditor — never the engineer who reads the textbook for you.
 ## Status
 
 The read path, the compile loop and the global layer (map, facts, memory) are
-implemented and tested (400 unit tests):
+implemented and tested (405 unit tests):
 
 | Tool | Purpose |
 | --- | --- |
@@ -24,18 +24,18 @@ implemented and tested (400 unit tests):
 | `kb_map` | Deterministic L1 map of the vault: documents, sections, pages and the entities they mention — acronyms (`RAG`), mixed-case names (`Self-RAG`, `GraphRAG`, `GPT-4`), bracket definitions and family aliases, with reference-list pages excluded. `build` rewrites `.wiki/index/map.json` incrementally; reading never rebuilds. |
 | `kb_facts` | Comparable facts cached per (entity, field), each backed by a verbatim quote re-verified on write. `plan` → `write` → `table`; two entities differing is the point, one entity contradicting itself is a conflict. |
 | `kb_memory` | Per-vault long-term memory of conclusions, gaps, preferences and tensions, with evidence checks, decay, a hot set for injection and a `disputes` view that never adjudicates. |
-| `kb_query` | Hybrid BM25 + e5 retrieval with path / page / section provenance (CJK bigrams, domain glossary, device-name scoping, coverage weighting, chapter weighting, edition-family cap). Exact identifiers (standard numbers, register names, pin names, section numbers) boost the page that literally carries them. Returns optional page windows and section context; the vault note layer is searched by default, and `library` separates stored vectors (`embeddedChunks`) from vectors used by this query (`vectorUsed`). Map labels and aliases widen the lexical pass, and `trace.expansions` records every added term with its source. |
-| `kb_embed` | Local e5-small vectors over the chunk index, incremental per book. `kb_ingest` runs it for the books it just wrote (`embedOnIngest: false` opts out). |
+| `kb_query` | Hybrid BM25 + e5 retrieval with path / page / section provenance (CJK bigrams, domain glossary, device-name scoping, coverage weighting, chapter weighting, edition-family cap). Exact identifiers (standard numbers, register names, pin names, section numbers) boost the page that literally carries them. Rerank uses a hybrid candidate pool (lexical order plus vector hits) before the cross-encoder; reference-list chunks are downweighted for topical queries but kept for citation-shaped ones. Returns optional page windows and section context; the vault note layer is searched by default, and `library` separates stored vectors (`embeddedChunks`) from vectors used by this query (`vectorUsed`). Map labels and aliases widen the lexical pass, and `trace.expansions` records every added term with its source. |
+| `kb_embed` | Local e5-small vectors over the chunk index, incremental per book. `kb_ingest` runs it for the books it just wrote (`embedOnIngest: false` opts out). The KB panel also runs this pass in the background on open, so missing vectors repair themselves. |
 | `kb_lint` | Read-only note hygiene: broken wikilinks, duplicate titles, orphan concept pages, missing frontmatter/type. |
 | `kb_compile` | Compile inbox drafts: resolve title/type, lift `sources:` and wikilinks, normalise H1 and blank lines; writes `inbox/_compiled/`, idempotent via `compiledHash`. |
 | `kb_promote` | Promote compiled drafts into the configured `promoteDir` with a line diff; confirm-gated, never overwrites without `force`. |
-| `kb_suggest_links` | Read-only link candidates between notes that share rare terms, with a reason and a confidence. |
+| `kb_suggest_links` | Read-only link candidates between notes that share rare terms, with a reason and a confidence; small vaults fall back to an overlap-coefficient rule so two short notes on one subject are not missed. |
 | `kb_index` | Deterministic vault catalog: scan notes and wikilinks, then render `index.md` by type with per-type counts, recent changes, orphans, untyped notes and broken links. `write:true` rebuilds it and appends one `log.md` line. |
 | `kb_link_review` | Turn similarity suggestions into SCHEMA-checked link candidates (direction, no duplicate, max 8, confidence ≥ 0.25) and write review queues under `inbox/links/`; never edits formal notes. |
 | `kb_link_apply` | Apply queue rows whose `why` was filled in: show a diff, then append `- [[target]] — why` to `## 关联`, back up to `.wiki/backups/` and mark the row `[x]`. Confirm-gated. |
 | `kb_export_pack` | Export the compiled index (not the vault) as a portable pack — `manifest.json`, `chunks.jsonl`, `SKILL.md` — that any reader can grep. Deterministic; refuses when writes are off, no pack directory is configured, or the index is empty. |
 | `kb_init` | Create a vault from nothing (marker, template folders, vault sheet, README/index, config registration; refuses a non-empty directory), or `action:"bootstrap"` to rebuild the map and learned profile for a vault that was already ingested. |
-| `kb_jobs` | Durable job queue in `<toolchainDir>/jobs/queue.json`: list or summarise, enqueue an ingest/judge/embed job, cancel, recover jobs a crash left running, prune finished history. A failed job retries up to `maxAttempts`; pending, running and failed records are never pruned. |
+| `kb_jobs` | Durable job queue in `<toolchainDir>/jobs/queue.json`: list or summarise, enqueue an ingest/judge/embed job, cancel, recover jobs a crash left running, prune finished history. The KB panel executes all three kinds; a queued ingest also runs vectors and refreshes the map. A failed job retries up to `maxAttempts`; pending, running and failed records are never pruned. |
 | `kb_history` | Per-note version history under `.dsh-aikb/history`: a save keeps the text it overwrites (newest 20), `read` returns one version, `restore` puts it back and first captures what it replaces. |
 | `kb_feedback` | Page feedback queue in `inbox/feedback.md`: append a dated row for a note, list rows in file order, mark one done. Rows keep their history; only the checkbox changes. |
 | `kb_review` | Deterministic contradiction candidates: take up to 3 similar older notes, extract conclusion-like paragraphs into `inbox/review/` queues with an empty `判定` column (冲突 / 细化 / 无关); preview by default, never edits notes. |

@@ -28,6 +28,14 @@ test('frontmatter round-trips unknown keys and dash lists', () => {
   assert.equal(again.frontmatter?.[1]?.[1] instanceof Array ? 'list' : 'scalar', 'list');
 });
 
+test('an inline tags array parses as a list and serializes back as a YAML list', () => {
+  const parsed = parseDraft('---\ntitle: A\ntags: [rag, "retrieval augmented"]\n---\nbody\n');
+  assert.deepEqual(parsed.frontmatter?.[1]?.[1], ['rag', 'retrieval augmented']);
+  const text = serializeDraft(parsed.frontmatter ?? [], parsed.body);
+  assert.match(text, /tags:\n  - rag\n  - retrieval augmented/u);
+  assert.equal(text.includes('tags: "[rag'), false);
+});
+
 test('a draft without frontmatter gains title, type and sources', () => {
   const compiled = compileDraft({ relPath: 'node.md', text: draft, sourceHash: 'h1' });
   assert.equal(compiled.title, 'Node.js');

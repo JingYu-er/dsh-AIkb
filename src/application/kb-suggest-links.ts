@@ -251,12 +251,20 @@ export async function suggestLinks(fs: SuggestFs, vaultRoot: string, options: { 
         scores.set(posting.doc, (scores.get(posting.doc) ?? 0) + weight * posting.weight);
       }
     }
+    // Short notes have few terms, so cosine stays low even when they share the whole subject;
+    // the overlap coefficient (shared mass over the smaller note) is the fairer signal there.
+    const smallCorpus = total < BOILERPLATE_MIN_DOCS;
+    const candidateFloor = smallCorpus ? Math.min(minScore, 0.12) : minScore;
     const candidates = [...scores.entries()]
-      .map(([target, dot]) => ({ target, cosine: dot / (doc.norm * (docs[target]?.norm ?? 1)) }))
-      .filter((entry) => entry.cosine >= minScore)
+      .map(([target, dot]) => ({
+        target,
+        cosine: dot / (doc.norm * (docs[target]?.norm ?? 1)),
+        overlap: dot / Math.min(doc.norm, docs[target]?.norm ?? 1),
+      }))
+      .filter((entry) => entry.cosine >= candidateFloor)
       .sort((left, right) => right.cosine - left.cosine);
     let taken = 0;
-    const rareCutoff = Math.max(3, Math.floor(total * 0.012));
+    const rareCutoff = Math.max(2, Math.floor(total * 0.012));
     const boilerplate = boilerplateCutoff(total);
     for (const candidate of candidates) {
       if (taken >= perNote) break;
@@ -276,7 +284,10 @@ export async function suggestLinks(fs: SuggestFs, vaultRoot: string, options: { 
       const specific = shared.some((term) => (df.get(term) ?? 0) <= rareCutoff);
       // Similarity alone is not enough: two notes on one broad subject share plenty of
       // ordinary words without being about the same thing, so demand one rare term.
-      if (!specific && candidate.cosine < 0.85) continue;
+      // On a small vault no term is globally rare; a high overlap coefficient plus three
+      // shared subject words says the shorter note is mostly about the same thing.
+      const smallCorpusClose = smallCorpus && shared.length >= 3 && candidate.overlap >= 0.45;
+      if (!specific && !smallCorpusClose && candidate.cosine < 0.85) continue;
       picked.push({ from: doc.path, to: other.name, why: whyTerms(shared), confidence: Number(candidate.cosine.toFixed(3)) });
       taken += 1;
     }

@@ -20,6 +20,14 @@ const { createVault, parseTemplate, planRegistration } = await import(distUrl('a
 const { captureHistory, listHistory, readHistoryEntry, restoreHistory } = await import(distUrl('application/vault-history.js'));
 const { appendFeedback, markFeedbackDone, readFeedback } = await import(distUrl('application/vault-feedback.js'));
 const { cancelJob, claimNextJob, enqueueJob, finishJob, loadQueue, pruneQueue, recoverQueue, saveQueue, queueSummary } = await import(distUrl('application/job-queue.js'));
+const { runEmbedPass } = await import(distUrl('tools/embed-runner.js'));
+const { refreshMapIfPresent } = await import(distUrl('tools/kb-map.tool.js'));
+const { runIngest } = await import(distUrl('application/kb-ingest.js'));
+const { extractPdf } = await import(distUrl('adapters/pdf/pymupdf.js'));
+const { ensurePythonEnv } = await import(distUrl('adapters/pdf/python-env.js'));
+const { NodeVaultFs } = await import(distUrl('adapters/fs/node-vault-fs.js'));
+const { NodeVaultWriter } = await import(distUrl('adapters/fs/node-vault-writer.js'));
+const { ensureEmbeddingEnv } = await import(distUrl('adapters/embeddings/embedding-env.js'));
 
 const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 /** Paths arrive in two dialects: 'draft.md' (inbox-relative) and 'inbox/_compiled/…' (vault-relative). */
@@ -562,11 +570,231 @@ async function judgeRun(vault, only, options) {
     items,
   };
 }
+/**
+ * Vector maintenance runs when the panel opens: it plans from catalog + sidecars (fast when
+ * everything is current) and only then embeds the missing/stale books. One pass at a time.
+ */
+const MAINTENANCE = { vault: '', phase: 'idle', todo: 0, done: 0, failed: 0, skipped: '', error: '', startedAt: 0, finishedAt: 0 };
+let maintenanceRunning = false;
+let maintenanceQueued = '';
+const maintenanceView = () => ({
+  ok: true,
+  phase: MAINTENANCE.phase,
+  vault: MAINTENANCE.vault,
+  todo: MAINTENANCE.todo,
+  done: MAINTENANCE.done,
+  failed: MAINTENANCE.failed,
+  skipped: MAINTENANCE.skipped,
+  error: MAINTENANCE.error,
+  startedAt: MAINTENANCE.startedAt,
+  finishedAt: MAINTENANCE.finishedAt,
+});
+const idleMaintenance = (vault, skipped) => {
+  MAINTENANCE.vault = vault;
+  MAINTENANCE.phase = 'idle';
+  MAINTENANCE.todo = 0;
+  MAINTENANCE.done = 0;
+  MAINTENANCE.failed = 0;
+  MAINTENANCE.skipped = skipped;
+  MAINTENANCE.error = '';
+  MAINTENANCE.finishedAt = Date.now();
+  return maintenanceView();
+};
+const runMaintenance = async (vault, config) => {
+  const paths = toolchainPaths(config);
+  // The panel runs inside the harness process; its cwd is not a safe staging root.
+  const workspaceRoot = paths.root !== '' ? paths.root : process.cwd();
+  try {
+    // A map is derived from the text index; rebuild it here when an ingest made it stale.
+    const mapPath = join(vault, '.wiki', 'index', 'map.json');
+    const catalogPath = join(vault, '.wiki', 'index', 'catalog.json');
+    if (existsSync(mapPath) && existsSync(catalogPath) && statSync(catalogPath).mtimeMs > statSync(mapPath).mtimeMs) {
+      MAINTENANCE.phase = 'working';
+      await refreshMapIfPresent(vault);
+    }
+    const report = await runEmbedPass(
+      {
+        resolveRoot: () => vault,
+        workspaceRoot: () => workspaceRoot,
+        allowWrites: () => true,
+        prepareEmbedding: () => ensureEmbeddingEnv({
+          workspaceRoot,
+          pythonPath: config.pythonPath,
+          venvPath: paths.venv,
+          mirrorUrl: config.pythonMirror,
+          modelDir: paths.embed,
+          bootstrap: true,
+        }),
+      },
+      {
+        vaultPath: vault,
+        onPlan: (plan) => {
+          MAINTENANCE.todo = plan.todo.length;
+          if (plan.todo.length > 0) MAINTENANCE.phase = 'working';
+        },
+      },
+    );
+    if (report.ok) {
+      MAINTENANCE.phase = 'done';
+      MAINTENANCE.done = report.totals.books;
+      MAINTENANCE.error = '';
+    } else if (report.error !== undefined && report.error.code === 'embed.index-missing') {
+      MAINTENANCE.phase = 'idle';
+      MAINTENANCE.skipped = 'index-missing';
+      MAINTENANCE.error = '';
+    } else {
+      MAINTENANCE.phase = 'error';
+      MAINTENANCE.error = report.error === undefined ? 'embed failed' : report.error.code + ': ' + report.error.message;
+    }
+  } catch (error) {
+    MAINTENANCE.phase = 'error';
+    MAINTENANCE.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    MAINTENANCE.finishedAt = Date.now();
+    maintenanceRunning = false;
+    if (maintenanceQueued !== '') {
+      const next = maintenanceQueued;
+      maintenanceQueued = '';
+      if (next !== vault) startMaintenance(next);
+    }
+  }
+};
+const startMaintenance = (vault) => {
+  if (maintenanceRunning) {
+    maintenanceQueued = vault;
+    return { ...maintenanceView(), queued: true };
+  }
+  const loaded = loadConfigCached();
+  if (loaded === undefined) {
+    MAINTENANCE.phase = 'error';
+    MAINTENANCE.error = 'kb.config.unreadable';
+    return maintenanceView();
+  }
+  const config = loaded.config;
+  if (config.allowWrites !== true) return idleMaintenance(vault, 'writes-disabled');
+  if (config.embedEnabled !== true) return idleMaintenance(vault, 'embed-disabled');
+  if (MAINTENANCE.vault === vault && MAINTENANCE.phase === 'done' && Date.now() - MAINTENANCE.finishedAt < 30000) {
+    return maintenanceView();
+  }
+  maintenanceRunning = true;
+  MAINTENANCE.vault = vault;
+  MAINTENANCE.phase = 'checking';
+  MAINTENANCE.todo = 0;
+  MAINTENANCE.done = 0;
+  MAINTENANCE.failed = 0;
+  MAINTENANCE.skipped = '';
+  MAINTENANCE.error = '';
+  MAINTENANCE.startedAt = Date.now();
+  MAINTENANCE.finishedAt = 0;
+  void runMaintenance(vault, config);
+  return maintenanceView();
+};
+/** Queued ingest jobs mirror the kb_ingest tool's text-layer path; OCR still runs only from the tool. */
+const runIngestJob = async (vault, payload) => {
+  const loaded = loadConfigCached();
+  if (loaded === undefined) return { ok: false, error: 'kb.config.unreadable: fix the plugin config first' };
+  const config = loaded.config;
+  if (config.allowWrites !== true) return { ok: false, error: 'kb.writes-disabled: enable writes before ingesting' };
+  const paths = toolchainPaths(config);
+  const workspaceRoot = paths.root !== '' ? paths.root : process.cwd();
+  const python = await ensurePythonEnv({
+    workspaceRoot,
+    pythonPath: config.pythonPath ?? '',
+    venvPath: config.venvPath ?? paths.venv,
+    mirrorUrl: config.pythonMirror ?? '',
+    bootstrap: true,
+  });
+  if (!python.ok) return { ok: false, error: 'kb.job.failed: python ' + python.pythonPath + ' cannot import PyMuPDF' };
+  const vaultFs = new NodeVaultFs(vault);
+  const writer = new NodeVaultWriter(vault);
+  const fs = {
+    root: vault,
+    exists: (relPath) => vaultFs.exists(relPath),
+    readText: (relPath) => vaultFs.readText(relPath),
+    writeText: (relPath, content) => writer.writeText(relPath, content),
+    remove: async (relPath) => {
+      if (!relPath.startsWith('.wiki/index/')) throw new Error('refusing to remove outside .wiki/index: ' + relPath);
+      unlinkSync(join(vault, relPath.split('/').join(sep)));
+    },
+  };
+  const report = await runIngest(
+    fs,
+    (entry) => extractPdf(join(vault, entry.path.split('/').join(sep)), {
+      pythonPath: python.pythonPath,
+      pythonLibPath: config.pythonLibPath ?? '',
+    }),
+    {
+      ...(typeof payload.limit === 'number' ? { limit: payload.limit } : {}),
+      ...(typeof payload.pathPrefix === 'string' ? { pathPrefix: payload.pathPrefix } : {}),
+      ...(Array.isArray(payload.paths) ? { paths: payload.paths.filter((value) => typeof value === 'string') } : {}),
+      ...(payload.force === true ? { force: true } : {}),
+    },
+  );
+  if (!report.ok) return { ok: false, error: 'kb.job.failed: ' + (report.error?.code ?? 'ingest') + ': ' + (report.error?.message ?? 'ingest failed') };
+  const fresh = report.books.filter((book) => book.error === undefined && !book.skipped);
+  if (fresh.length > 0) {
+    try { await runEmbedJob(vault); } catch { /* the text index is already written */ }
+    try { await refreshMapIfPresent(vault); } catch { /* the map can be rebuilt from kb_map */ }
+  }
+  return {
+    ok: true,
+    result: {
+      books: report.totals.books,
+      pages: report.totals.pages,
+      chunks: report.totals.chunks,
+      tokens: report.totals.tokens,
+    },
+  };
+};
+
+/** Queued embed jobs use the same pass as panel maintenance, so both paths share one model/env. */
+const runEmbedJob = async (vault) => {
+  const loaded = loadConfigCached();
+  if (loaded === undefined) return { ok: false, error: 'kb.config.unreadable: fix the plugin config first' };
+  const config = loaded.config;
+  if (config.allowWrites !== true) return { ok: false, error: 'kb.writes-disabled: enable writes before embedding' };
+  const paths = toolchainPaths(config);
+  const workspaceRoot = paths.root !== '' ? paths.root : process.cwd();
+  const report = await runEmbedPass(
+    {
+      resolveRoot: () => vault,
+      workspaceRoot: () => workspaceRoot,
+      allowWrites: () => true,
+      prepareEmbedding: () => ensureEmbeddingEnv({
+        workspaceRoot,
+        pythonPath: config.pythonPath,
+        venvPath: paths.venv,
+        mirrorUrl: config.pythonMirror,
+        modelDir: paths.embed,
+        bootstrap: true,
+      }),
+    },
+    { vaultPath: vault },
+  );
+  if (!report.ok) return { ok: false, error: 'kb.job.failed: ' + (report.error?.code ?? 'embed') + ': ' + (report.error?.message ?? 'embedding failed') };
+  return {
+    ok: true,
+    result: {
+      books: report.totals.books,
+      chunks: report.totals.chunks,
+      upToDate: report.totals.upToDate,
+      elapsedMs: report.elapsedMs,
+    },
+  };
+};
+
 const createUiServer = () => createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
   const send = (code, type, body) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' }); res.end(body); };
   try {
     if (url.pathname === '/') return send(200, 'text/html; charset=utf-8', page());
+    if (url.pathname === '/api/maintenance' && req.method === 'GET') {
+      return send(200, 'application/json', JSON.stringify(maintenanceView()));
+    }
+    if (url.pathname === '/api/maintenance' && req.method === 'POST') {
+      const vault = vaultFor(url.searchParams.get('address') || '');
+      return send(200, 'application/json', JSON.stringify(startMaintenance(vault)));
+    }
     if (url.pathname === '/api/query') {
       const q = url.searchParams.get('q') ?? '';
       const k = Math.min(20, Math.max(1, Number(url.searchParams.get('k') ?? 8)));
@@ -1142,6 +1370,18 @@ const createUiServer = () => createServer(async (req, res) => {
             outcome = judged.ok
               ? { ok: true, result: { engine: judged.engine, judged: judged.judged, conflicts: judged.conflicts, irrelevant: judged.irrelevant, refined: judged.refined, pending: judged.pending } }
               : { ok: false, error: 'kb.job.failed: judge returned no result' };
+          } catch (error) {
+            outcome = { ok: false, error: 'kb.job.failed: ' + (error instanceof Error ? error.message : String(error)) };
+          }
+        } else if (job.kind === 'embed') {
+          try {
+            outcome = await runEmbedJob(job.vault);
+          } catch (error) {
+            outcome = { ok: false, error: 'kb.job.failed: ' + (error instanceof Error ? error.message : String(error)) };
+          }
+        } else if (job.kind === 'ingest') {
+          try {
+            outcome = await runIngestJob(job.vault, job.payload);
           } catch (error) {
             outcome = { ok: false, error: 'kb.job.failed: ' + (error instanceof Error ? error.message : String(error)) };
           }

@@ -313,6 +313,17 @@ function missingMapReport(root: string, action: string, load: { readonly reason:
   };
 }
 
+/**
+ * Rebuild the map after an ingest when one already exists. The map is derived state: a vault
+ * that never built it stays without one until kb_map asks for it, while a vault that has one
+ * gets new books reflected immediately instead of silently serving a stale entity index.
+ */
+export async function refreshMapIfPresent(root: string, now?: () => Date): Promise<KbMapReport | undefined> {
+  const fs = new NodeVaultFs(root);
+  if (!(await fs.exists(MAP_FILE_PATH))) return undefined;
+  return runBuild(root, { resolveRoot: () => root, ...(now === undefined ? {} : { now }) });
+}
+
 async function runBuild(root: string, deps: KbMapDeps): Promise<KbMapReport> {
   try {
     const fs = new NodeVaultFs(root);

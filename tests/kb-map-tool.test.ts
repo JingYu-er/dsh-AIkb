@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import { NodeVaultFs } from '../src/adapters/fs/node-vault-fs.js';
 import { MAP_SCHEMA, buildMap, serializeMap } from '../src/application/vault-map.js';
-import { MAP_MISSING_HINT, MAP_MISSING_MESSAGE, createKbMapTool } from '../src/tools/kb-map.tool.js';
+import { MAP_MISSING_HINT, MAP_MISSING_MESSAGE, createKbMapTool, refreshMapIfPresent } from '../src/tools/kb-map.tool.js';
 
 const SHA_A = 'a'.repeat(64);
 const SHA_B = 'b'.repeat(64);
@@ -241,6 +241,22 @@ test('a missing map is reported with the exact hint and never auto-built', async
       assert.equal(report.error?.message, MAP_MISSING_MESSAGE);
       assert.equal(report.hint, MAP_MISSING_HINT);
       await assert.rejects(readFile(nodePath.join(root, '.wiki', 'index', 'map.json'), 'utf8'));
+    },
+    { map: false },
+  );
+});
+
+test('refreshMapIfPresent leaves a vault without a map alone and rebuilds an existing one', async () => {
+  await withVault(
+    async (root, mapTool) => {
+      assert.equal(await refreshMapIfPresent(root), undefined);
+      const built = await mapTool.execute({ action: 'build' }, {});
+      assert.equal(built.ok, true);
+      const refreshed = await refreshMapIfPresent(root, () => new Date('2026-02-02T00:00:00.000Z'));
+      assert.equal(refreshed?.ok, true);
+      assert.equal(refreshed?.incremental, true);
+      assert.equal(refreshed?.docCount, 3);
+      assert.equal(refreshed?.builtAt, '2026-02-02T00:00:00.000Z');
     },
     { map: false },
   );

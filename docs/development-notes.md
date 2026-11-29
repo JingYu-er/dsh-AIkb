@@ -30,6 +30,84 @@
 
 ---
 
+## 2026-11-29 — 质量优先收尾：检索、维护与序列化的五个独立根因
+
+### rerank 候选池只有 BM25，向量召回被省掉
+
+**现象.** 打开 `rerank` 后，`trace.stages.vector.ran` 是 `false`，一个只有向量能找对的改写问题仍然排在后面；用户的原话是「私人知识库，质量优先于效率，1–2 秒换更好结果值得」。
+
+**根因.** `src/tools/kb-query.tool.ts` 为避免多算一次 query embedding，把 rerank 路径固定成 BM25 候选池；`src/application/kb-query.ts` 的候选注释也明确把向量命中排除。省下约 1–2 秒，代价是重排阶段永远看不到语义命中。
+
+**修复.** rerank 候选池改为 hybrid：先取 `(fused ?? hybridOrder ?? ranked).slice(0, pool)`，再加 `vectorHits.slice(0, max(8, floor(pool/2)))` 去重；`needsQueryVector` 在 rerank 且无多 phrasing 时准备 embedding，失败静默回退 BM25+rerank。多 phrasing 且不 rerank 时仍只跑融合，不额外算向量。
+
+**验证.** `tests/kb-query.test.ts` 的 rerank 用例现在提供 `vectors`/`queryVector`，断言 `retrieval === 'hybrid'` 且 `trace.stages.vector.ran === true`。定向 45 tests 通过；全量 405 pass。**未重跑 26 题基准**，所以不宣称混合池的分数提升，只保证行为不再丢召回。
+
+**防线.** 测试同时断言「向量阶段真的跑了」和「最终检索标记是 hybrid」；只改候选池、忘改标记或反之都会红。
+
+### 引用页不降权、别名没有词边界
+
+**现象.** 泛词 `retrieval augmented generation` 的前三条是 2312.10997 的 References 页、同页第二条和 2404.16130 的 Conclusion；查 `Self-RAG` 时 `trace.expansions` 全是 `RAG` 的长别名。
+
+**根因.** 查询没有 References 语义权重，References 页对泛词天然高频；括号定义正则允许长名里出现小写普通词，把 `Abstract The use of retrieval-augmented generation (RAG)` 整句抓成别名；`mentionsForm` 的拉丁前置边界只排除 `[a-z0-9]`，`Self-RAG` 里的 `RAG` 因前面的连字符不算边界而命中。
+
+**修复.** `src/application/kb-query.ts` 新增 `REFERENCE_HEADING`、`REFERENCE_WEIGHT = 0.35`、`CITATION_INTENT`、`isReferenceChunk` 与 `referenceWeightOf`；引用形状的查询（arXiv/DOI/ISBN/ISSN、URL、`10.xxxx/`、长引号标题）保持全权重。`src/application/vault-map.ts` 新增 `isDefinitionPhrase`：2–8 词、首词不是 Abstract/Introduction/References 等标题、内容词大写、连接词例外；`kb-query.ts` 的拉丁前置边界改为 `(?<![a-z0-9-])`。
+
+**验证.** `tests/kb-query.test.ts` 断言泛词命中正文、`arXiv:2005.11401` 仍命中 References；`tests/vault-map.test.ts` 用两句带 `(RAG)` 的正文断言别名不以 abstract/introduction 开头；`tests/kb-query.test.ts` 断言 `Self-RAG 反思` 只扩展出 `Self-Reflective RAG`。
+
+**防线.** 引用页测试必须同时有「泛词降权」和「引用查询不降权」；别名测试必须用真实会误抓的句子，而不是构造干净例子。
+
+### ingest 不更新地图、作业队列只执行 judge
+
+**现象.** 新书入库后 `map.json` 仍是旧的实体数；面板把 `embed`/`ingest` 作业领走后立刻标 `kb.job.unsupported`。
+
+**根因.** `runBootstrap` 是唯一调用地图重建的入口，`runIngest` 不碰地图；`scripts/kb-ui.mjs` 的 `claimNextJob` 分支只写了 `if (job.kind === 'judge')`，其余全部失败。
+
+**修复.** `src/tools/kb-map.tool.ts` 导出 `refreshMapIfPresent`，只在 `map.json` 已存在时增量重建；`kb_ingest` 在 fresh 书 embed 后刷新，失败只写 `map.error` 不影响入库。面板新增 `runEmbedJob` 与 `runIngestJob`：后者准备 PyMuPDF、接受 `paths/pathPrefix/limit/force`、成功后补向量并刷地图，不做 OCR；`/api/jobs/run` 支持 judge/embed/ingest。
+
+**验证.** `tests/kb-map-tool.test.ts` 覆盖「无 map 返回 undefined」「build 后增量重建且时间来自传入时钟」；`kb_ingest` 的 `map` 字段进入 output schema；全量 405 pass。
+
+**防线.** 任何「派生状态随源更新」的路径都必须复用同一个 `refreshMapIfPresent`，不要在新入口里重写一遍重建逻辑；队列新增 kind 时测试必须覆盖「被领走后真的执行」，而不只是 enqueue 成功。
+
+### tags 数组、memory id、index 覆盖与小库建议
+
+**现象.** `kb_compile` 把 `tags: [rag, retrieval]` 写成 `tags: "[rag, retrieval]"`；`kb_memory add` 返回没有 id；`kb_index write:true` 直接把手写 `index.md` 覆盖；两篇同主题短笔记在 `kb_suggest_links` 里 0 候选。
+
+**根因.** frontmatter 的 KEY_LINE 分支只认 scalar；memory 报告没带 id；index 写前没有备份；suggest-links 的 rareCutoff 对小库过严（任何词都不稀有），且 cosine 对短笔记天然偏低。
+
+**修复.** `src/domain/frontmatter.ts` 新增 `parseInlineList`（仅 `[ ... ]` 形状，支持引号与逗号），序列化回 YAML dash list；`kb-memory.tool.ts` 返回 `id: result.mergedInto ?? item.id`；`kb-index.tool.ts` 写前备份到 `.wiki/backups/<ISO>-index.md`；`kb-suggest-links.ts` 的 rareCutoff 改为 `max(2, floor(total*0.012))`，小库候选下限 0.12，新增 overlap 系数，`smallCorpusClose = total<12 && shared>=3 && overlap>=0.45`。
+
+**验证.** `tests/compile.test.ts` 断言数组往返为 dash list；`tests/kb-memory-tool.test.ts` 断言 add 的 id 匹配 `/^m-[0-9a-f]{10}$/`；`tests/suggest-links.test.ts` 断言 RAG/GraphRAG 两篇短笔记在小库能出候选。备份路径已由实现直接写盘，尚未在 OpenRAG 上重跑。
+
+**防线.** 每个修复都配一个「旧行为会失败」的断言；备份是写入前的副作用，测试至少覆盖文件名与内容之一。
+
+### 状态行闪烁
+
+**现象.** 面板打开时完整库只需 11 ms，但标题栏仍先闪一下「正在检查更新」。
+
+**根因.** `done`/空闲直接隐藏，但 `checking` 立即显示；网络往返再快也至少一帧。
+
+**修复.** `scripts/kb-ui.html:75` 的 `#maint` 固定宽度并 `visibility:hidden`；`maintWanted/maintShown/maintShowTimer` 延迟 350 ms 才显示，快速完成取消显示，错误显示「更新未完成 · 点击重试」并 8 秒自动隐藏。
+
+**验证.** 代码级已改；浏览器验收待做（完整库打开应完全看不到状态行，缺向量时 350 ms 后才出现）。
+
+**防线.** 状态行只能由 `wantMaint` 驱动；不要在新分支里直接写 `textContent` 或 `style.display`。
+
+---
+
+## 2026-11-29 — 打开面板不会补向量：用户得自己想起 kb_embed
+
+**现象.** 入库时 `embedOnIngest` 会补新书向量，但已有书缺向量、或升级模型后区块数对不上时，`kb_query` 只会回退 BM25 并提示运行 `kb_embed`。用户打开 KB 面板看到的仍是「能搜但结果变差」，没有任何地方说向量在缺。
+
+**根因.** UI 服务只暴露查询与笔记接口，没有把 `runEmbedPass` 的增量计划接到面板生命周期上；`kb_query` 也刻意不在查询路径里补向量（一次搜索不该触发模型下载/长任务）。
+
+**修复.** `scripts/kb-ui.mjs` 新增 `GET/POST /api/maintenance`：面板打开时 POST 一次，服务用 `runEmbedPass` 在后台按 catalog 的 chunk 数检查每本书，缺的补、对的跳过；同一时间只跑一个库，另一个库排队。`src/tools/embed-runner.ts` 新增 `onPlan` 回调，让状态从「正在检查更新」切到「正在更新」。`scripts/kb-ui.html` 只在标题栏显示一行小字，`done`/`idle` 立即隐藏，`error` 显示 6 秒。写开关或向量开关关闭时直接跳过，不弹错。
+
+**验证.** `node --test tests/ui.test.ts` 3 pass；`npm test` 400 pass；临时复制 OpenRAG 索引并删掉 `2005.11401` 的 `.vec`，POST `?address=<临时库>` 后状态 `checking → working → done`，`todo:1, done:1`，`.vec` 重新出现；对已完整的 OpenRAG 与 MyObsidian 是 `checking → done, todo:0`，11 ms。
+
+**防线.** `tests/ui.test.ts` 增加 `/api/maintenance` 的 GET/POST 断言；`onPlan` 是「检查」与「真正写向量」的分界，后续任何后台维护都要先出计划再进入 working，避免把空跑显示成更新中。
+
+---
+
 ## 2026-11-28 — 实体抽取只认零件号：AI 方法名进不了地图，引用页反而成了证据
 
 **提交** 本轮实体抽取与查询扩展。
@@ -51,8 +129,7 @@ Generation (RAG)` 的长名只留下 `Augmented Generation`；参考文献页的
 **验证.** `tests/vault-map.test.ts` 覆盖四种名称、括号别名和 References 排除；`tests/kb-query.test.ts`
 覆盖 `glossary`/`entity` 来源与 `reflection tokens` 不匹配短别名；工具级测试确认 map.json 的
 别名进入 trace。MyObsidian 重建：181 docs / 2824 entities / 22,429,356 B；`npm test`：400 pass /
-0 fail。语料事实：这些 AI 方法名只在笔记里，PDF 索引没有，所以书层查不到 `RAG`；笔记层可查
-`RAG`/`GraphRAG`/`GPT-4`，`Self-RAG` 在现有库里没有正文。
+0 fail。语料事实（2026-11-29 更正）：此前「这些 AI 方法名只在笔记里，PDF 索引没有」的结论是**错的**。OpenRAG 临时库的 PDF 里确实有这些内容：`RAG` 387 mentions/3 docs、`Self-RAG` 5/2312.10997、`GraphRAG` 35/2404.16130、`GPT-4` 13/2307.03172+2404.16130。当时是在 MyObsidian 的单库样本上外推，没有查另一套已注册语料。
 
 **防线.** 地图测试必须同时断言「目标名存在」「括号长名完整」「References 页没有 mention」；
 查询扩展必须有短别名不匹配单词内部的回归用例；`trace.expansions` 让「为什么多了这些词」可查，

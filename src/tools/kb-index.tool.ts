@@ -1,4 +1,6 @@
 import { NodeNotesFs } from '../adapters/fs/notes-fs.js';
+import { NodeVaultFs } from '../adapters/fs/node-vault-fs.js';
+import { NodeVaultWriter } from '../adapters/fs/node-vault-writer.js';
 import { runIndex } from '../application/kb-index.js';
 import type { IndexReport } from '../application/kb-index.js';
 import { defineTool } from './definition.js';
@@ -16,6 +18,14 @@ export interface KbIndexDeps {
 
 const LINE_FEED = String.fromCharCode(10);
 const PREVIEW_LINES = 24;
+
+/** index.md may be a hand-written MOC; keep the previous bytes before regenerating it. */
+async function backupRootIndex(root: string): Promise<void> {
+  const fs = new NodeVaultFs(root);
+  if (!(await fs.exists('index.md'))) return;
+  const stamp = new Date().toISOString().replace(/[:.]/gu, '-');
+  await new NodeVaultWriter(root).writeText('.wiki/backups/' + stamp + '-index.md', await fs.readText('index.md'));
+}
 
 const OUTPUT_SCHEMA: SchemaNode = {
   type: 'object',
@@ -93,6 +103,7 @@ export function createKbIndexTool(deps: KbIndexDeps) {
         if (args.write === true && !deps.allowWrites()) {
           return failedReport(root, Object.assign(new Error('writes are disabled for this vault'), { code: 'kb.writes-disabled' }));
         }
+        if (args.write === true) await backupRootIndex(root);
         return await runIndex(new NodeNotesFs(root), root, args.write === true ? { write: true } : {});
       } catch (error) {
         return failedReport(root, error);

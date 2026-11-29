@@ -177,6 +177,9 @@ const TECH_STOP = new Set([
 /** A parenthesised definition, in either order, with a mixed-case acronym allowed (Self-RAG). */
 const BRACKET_FULL_FIRST = /([A-Z][A-Za-z-]+(?:\s+[A-Za-z][A-Za-z0-9-]*){1,7})\s*[（(]\s*([A-Z][A-Za-z0-9]*(?:[-\/][A-Za-z0-9]+)*)\s*[）)]/gu;
 const BRACKET_ACRONYM_FIRST = /([A-Z][A-Za-z0-9]*(?:[-\/][A-Za-z0-9]+)*)\s*[（(]\s*([A-Z][A-Za-z-]+(?:\s+[A-Za-z][A-Za-z0-9-]*){1,7})\s*[）)]/gu;
+/** Connectors allowed inside a capitalised definition, but never evidence of a sentence. */
+const DEFINITION_CONNECTORS = new Set(['FOR', 'OF', 'THE', 'AND', 'WITH', 'IN', 'ON', 'TO', 'A', 'AN', 'BY', 'FROM']);
+const DEFINITION_HEADING = /^(?:abstract|introduction|conclusion|references|bibliography|figure|table|section|chapter|appendix)\b/iu;
 /** A reference list is evidence of a citation, not of the term being an entity. */
 const REFERENCE_HEADING = /^(?:references|bibliography|works cited|literature cited|参考文献|引用文献)(?:\s+\d+)?$/iu;
 
@@ -555,7 +558,7 @@ function addBracketPair(
   const short = acronym.trim();
   const long = full.replace(/\s+/gu, ' ').trim();
   if (!looksLikeAcronym(short) || long.length < 3 || long.length > 80) return;
-  if (long.split(/\s+/u).length < 2 || short.length >= long.length) return;
+  if (!isDefinitionPhrase(long) || short.length >= long.length) return;
   const shortCount = countOccurrences(text, short);
   const longCount = countOccurrences(text, long);
   if (shortCount === 0 || longCount === 0) return;
@@ -563,6 +566,20 @@ function addBracketPair(
   addForm(index, long, page, longCount);
   attachPair(pairs, slugOf(short), long);
   attachPair(pairs, slugOf(long), short);
+}
+
+function isDefinitionPhrase(text: string): boolean {
+  const words = text.trim().split(/\s+/u);
+  if (words.length < 2 || words.length > 8) return false;
+  if (DEFINITION_HEADING.test(words[0] ?? '')) return false;
+  for (const word of words) {
+    const clean = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+    if (clean === '') return false;
+    if (DEFINITION_CONNECTORS.has(clean.toUpperCase())) continue;
+    // A definition is a capitalised name. If any content word starts lowercase, the match is prose.
+    if (!/^[A-Z]/u.test(clean)) return false;
+  }
+  return true;
 }
 
 function looksLikeAcronym(text: string): boolean {

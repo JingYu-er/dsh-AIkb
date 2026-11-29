@@ -104,6 +104,20 @@ test('short Latin entity forms do not match inside other words', async () => {
   assert.equal(report.trace.expansions, undefined);
 });
 
+test('a hyphenated name does not widen through a shorter form', async () => {
+  clearQueryCache();
+  const report = await runQuery(vault('/vault-trace-hyphen'), 'Self-RAG 反思', 5, {
+    cache: false,
+    entities: [
+      { label: 'RAG', aliases: ['Retrieval-Augmented Generation'] },
+      { label: 'Self-RAG', aliases: ['Self-Reflective RAG'] },
+    ],
+  });
+  assert.deepEqual(report.trace.expansions, [
+    { term: 'Self-Reflective RAG', source: 'entity' },
+  ]);
+});
+
 test('the vector stage reports its candidates and wall time when embeddings are supplied', async () => {
   clearQueryCache();
   const vectors: VectorStore = {
@@ -165,19 +179,47 @@ test('trace counts the phrasings that were actually searched', async () => {
 test('the rerank stage reports the pool it scored and its wall time', async () => {
   clearQueryCache();
   let pool = 0;
+  const vectors: VectorStore = {
+    ids: CHUNKS.map((chunk) => chunk.id),
+    data: new Float32Array([1, 0, 0, 1]),
+    dims: 2,
+  };
   const report = await runQuery(vault('/vault-trace-rerank'), '稳压管 限流电阻', 3, {
     cache: false,
+    vectors,
+    queryVector: [1, 0],
     rerank: async (documents) => {
       pool = documents.length;
       return documents.map(() => 1);
     },
   });
   assert.ok(pool >= 1);
+  assert.equal(report.retrieval, 'hybrid');
+  assert.equal(report.trace.stages.vector.ran, true);
   assert.equal(report.reranked, true);
   assert.equal(report.trace.stages.rerank.ran, true);
   assert.equal(report.trace.stages.rerank.candidates, pool);
   assert.ok(Number.isInteger(report.trace.stages.rerank.ms));
   assert.ok(report.trace.stages.rerank.ms >= 0);
+});
+
+test('a reference list is downweighted for a topical query but kept for a citation query', async () => {
+  clearQueryCache();
+  const fs = fakeVault('/vault-reference-weight', [
+    {
+      sha256: SHA,
+      path: '书/rag.pdf',
+      pages: 2,
+      chunks: [
+        { id: 'ref:1:0', page: 1, section: '1 Introduction', text: 'Retrieval augmented generation improves retrieval augmented generation quality.' },
+        { id: 'ref:2:0', page: 2, section: 'References', text: 'Retrieval augmented generation. arXiv:2005.11401.' },
+      ],
+    },
+  ]);
+  const topical = await runQuery(fs, 'retrieval augmented generation', 2, { cache: false });
+  assert.equal(topical.hits[0]?.page, 1, 'the body page should outrank the reference list');
+  const citation = await runQuery(fs, 'arXiv:2005.11401', 2, { cache: false });
+  assert.equal(citation.hits[0]?.page, 2, 'a citation query must still reach the reference entry');
 });
 
 test('a page carrying the named standard outranks a page that only shares the words', async () => {

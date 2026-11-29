@@ -217,6 +217,17 @@ function sectionOf(chunk: StoredChunk): string {
   return headingFromText(chunk.text) ?? '';
 }
 
+function isReferenceChunk(item: IndexedChunk): boolean {
+  const section = (item.section || sectionOf(item.chunk)).replace(/\s+/gu, ' ').trim();
+  if (REFERENCE_HEADING.test(section)) return true;
+  return item.chunk.text.split(/\r?\n/u).slice(0, 4)
+    .some((line) => REFERENCE_HEADING.test(line.replace(/\s+/gu, ' ').trim()));
+}
+
+function referenceWeightOf(item: IndexedChunk, citationIntent: boolean): number {
+  return citationIntent || !isReferenceChunk(item) ? 1 : REFERENCE_WEIGHT;
+}
+
 interface ChapterDoc {
   readonly id: string;
   readonly text: string;
@@ -253,6 +264,10 @@ const DEFAULT_RERANK_POOL = 40;
  */
 const DEFAULT_RERANK_BLEND = 0.3;
 const RRF_K = 60;
+/** A reference list is citation evidence, not prose evidence; keep it retrievable, not dominant. */
+const REFERENCE_HEADING = /^(?:references|bibliography|works cited|literature cited|参考文献|引用文献)(?:\s+\d+)?$/iu;
+const REFERENCE_WEIGHT = 0.35;
+const CITATION_INTENT = /(?:\barxiv\b|\bdoi\b|\bisbn\b|\bissn\b|https?:\/\/|\b10\.\d{4,}\/)/iu;
 
 /** One built index per vault; rebuilt when the catalog changes. 30 MB of tokens is worth keeping. */
 const INDEX_CACHE = new Map<string, IndexSnapshot>();
@@ -710,7 +725,8 @@ function mentionsForm(text: string, form: string): boolean {
   if (/[\u3400-\u9fff]/.test(needle)) return lower.includes(needle);
   // Latin forms need real word boundaries: "REF" must not match "reflection", "ns" not "tokens".
   const escaped = needle.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-  return new RegExp('(?<![a-z0-9])' + escaped + '(?![a-z0-9])', 'iu').test(lower);
+  // A hyphen is part of the token: without the leading exclusion, "Self-RAG" would match RAG.
+  return new RegExp('(?<![a-z0-9-])' + escaped + '(?![a-z0-9])', 'iu').test(lower);
 }
 
 function expandEntityQuery(queryText: string, entities: readonly QueryEntity[]): QueryExpansion[] {
@@ -733,6 +749,9 @@ function expandEntityQuery(queryText: string, entities: readonly QueryEntity[]):
 
 export async function runQuery(fs: QueryFs, queryText: string, topK = 8, options: QueryOptions = {}): Promise<QueryReport> {
   const started = Date.now();
+  // A query that names a citation (arXiv/DOI/ISBN/URL) or quotes a title is looking for the reference
+  // entry itself; do not downweight it in that case.
+  const citationIntent = CITATION_INTENT.test(queryText) || /["“][^"”]{8,}["”]/u.test(queryText);
   if (!(await fs.exists(INDEX_CATALOG_PATH))) {
     throw Object.assign(new Error('no index yet: run kb_ingest first (' + INDEX_CATALOG_PATH + ' not found)'), { code: 'query.index-missing' });
   }
@@ -797,6 +816,7 @@ export async function runQuery(fs: QueryFs, queryText: string, topK = 8, options
       // A named standard, register or section number ("GB/T 19001", "PA0", "4.2.3") is a stronger
       // statement of intent than any term frequency: the page that literally carries it wins ties.
       weight *= identifierBoost(text, document.text);
+      weight *= referenceWeightOf(item, citationIntent);
       return weight;
     };
     return snapshot.index.search(text, searchPool, documentWeight, widen ? expansion : undefined);
@@ -887,14 +907,19 @@ export async function runQuery(fs: QueryFs, queryText: string, topK = 8, options
   const rerankStarted = Date.now();
   if (rerank !== undefined) {
     const pool = options.rerankPool ?? DEFAULT_RERANK_POOL;
+    // Hybrid recall before reranking: lexical hits find the exact words, vector hits find the
+    // paraphrases and cross-language neighbours, then the cross-encoder judges both together.
+    // This is deliberately not a vector tail: a semantic page can be the answer even when BM25
+    // never ranks it, which is the case hybrid retrieval exists for.
     const candidates: string[] = [];
     for (const hit of (fused ?? hybridOrder ?? ranked).slice(0, pool)) {
       if (snapshot.byId.has(hit.id) && !candidates.includes(hit.id)) candidates.push(hit.id);
     }
+    const vectorPool = Math.max(8, Math.floor(pool / 2));
+    for (const hit of vectorHits.slice(0, vectorPool)) {
+      if (snapshot.byId.has(hit.id) && !candidates.includes(hit.id)) candidates.push(hit.id);
+    }
     rerankCandidates = candidates.length;
-    // Vector hits stay out of the rerank pool on purpose: the cross-encoder already judges the
-    // query against each passage, and a drifted vector page displaces a lexically exact one
-    // (measured: hybrid + rerank dropped MRR from 0.30 to 0.19 on the 26-question set).
     const documents = candidates.map((id) => snapshot.byId.get(id)?.chunk.text ?? '');
     const scores = await rerank(documents);
     const blend = Math.max(0, Math.min(1, options.rerankBlend ?? DEFAULT_RERANK_BLEND));
@@ -906,9 +931,11 @@ export async function runQuery(fs: QueryFs, queryText: string, topK = 8, options
       order = candidates
         .map((id, index) => {
           const rerankScore = scores[index] ?? 0;
-          if (blend === 0 || bestLexical <= 0) return { id, score: rerankScore };
+          const item = snapshot.byId.get(id);
+          const refWeight = item === undefined ? 1 : referenceWeightOf(item, citationIntent);
+          if (blend === 0 || bestLexical <= 0) return { id, score: rerankScore * refWeight };
           const lexicalScore = (lexical.get(id) ?? 0) / bestLexical;
-          return { id, score: (1 - blend) * rerankScore + blend * lexicalScore };
+          return { id, score: ((1 - blend) * rerankScore + blend * lexicalScore) * refWeight };
         })
         .sort((left, right) => right.score - left.score);
       reranked = true;

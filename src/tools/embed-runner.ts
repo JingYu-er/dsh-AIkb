@@ -5,7 +5,7 @@ import type { EmbeddingEnvReport } from '../adapters/embeddings/embedding-env.js
 import { NodeVaultFs } from '../adapters/fs/node-vault-fs.js';
 import { venvFallbackInterpreter } from '../adapters/pdf/python-env.js';
 import { planEmbedding } from '../application/kb-embed.js';
-import type { EmbedReport, EmbeddableSource } from '../application/kb-embed.js';
+import type { EmbedPlan, EmbedReport, EmbeddableSource } from '../application/kb-embed.js';
 import { chunkFileOf, INDEX_CATALOG_PATH } from '../application/kb-ingest.js';
 
 export interface EmbedRunArgs {
@@ -14,6 +14,8 @@ export interface EmbedRunArgs {
   readonly force?: boolean;
   /** Restrict the pass to these content hashes (kb_ingest passes the books it just wrote). */
   readonly onlyShas?: readonly string[];
+  /** Fires once the vector plan is known, so a UI can say "checking" before "updating". */
+  readonly onPlan?: (plan: EmbedPlan) => void;
 }
 
 export interface EmbedRunnerDeps {
@@ -71,6 +73,7 @@ export async function runEmbedPass(deps: EmbedRunnerDeps, args: EmbedRunArgs): P
       sha256, path: source.path, chunks: source.chunks,
     }));
     const plan = planEmbedding(sources, readEmbedded(root), args.force === true);
+    args.onPlan?.(plan);
     let todo = plan.todo;
     if (args.onlyShas !== undefined) {
       const wanted = new Set(args.onlyShas);

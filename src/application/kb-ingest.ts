@@ -91,6 +91,12 @@ export interface IngestReport {
     readonly elapsedMs: number;
     readonly error?: string;
   };
+  /** Entity map refreshed after this ingest; absent when no map existed or the rebuild failed. */
+  readonly map?: {
+    readonly docs: number;
+    readonly entities: number;
+    readonly error?: string;
+  };
   /** Bilingual vocabulary learned from this run; feeds query expansion on the next search. */
   readonly glossary?: {
     readonly entries: number;

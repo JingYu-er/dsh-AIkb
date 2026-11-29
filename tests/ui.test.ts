@@ -210,6 +210,12 @@ test('server routes: notes, note, links, save and drafts', async () => {
   assert.equal(drafts.ok, true);
   assert.deepEqual(drafts.drafts, ['d1.md']);
   assert.deepEqual(drafts.compiled, ['inbox/_compiled/c1.md']);
+
+  const maint = await get('/api/maintenance');
+  assert.equal(maint.ok, true);
+  assert.ok(['idle', 'checking', 'working', 'done', 'error'].includes(maint.phase), 'unexpected maintenance phase ' + maint.phase);
+  const started: any = await (await fetch(base + '/api/maintenance', { method: 'POST' })).json();
+  assert.equal(started.ok, true);
 });
 
 after(() => {

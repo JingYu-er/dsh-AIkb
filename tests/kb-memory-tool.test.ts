@@ -69,6 +69,7 @@ test('add verifies a page quote and stores the claim', async () => {
     }, {});
     assert.equal(report.ok, true);
     assert.equal(report.added, true);
+    assert.match(report.id ?? '', /^m-[0-9a-f]{10}$/u);
     assert.equal(report.total, 1);
     assert.equal(report.byKind?.claim, 1);
     const ledger = await readLedger(root);

@@ -86,8 +86,10 @@ Output: `ok`, `books[]` (`path`, `sha256`, `pages`, `chunks`, `tokens`,
 `downloaded`), when embedding is on and books were written `embed` (`books`,
 `chunks`, `upToDate`, `elapsedMs`, `error?`) — the vector pass runs in the same
 call, so a new book is searchable by BM25 and vectors without a second call
-(`embedOnIngest: false` opts out) — and `glossary`
-(`entries`, `added`). The glossary is a per-vault by-product: bilingual pairs
+(`embedOnIngest: false` opts out), when `.wiki/index/map.json` already exists
+`map` (`docs`, `entities`, `error?`) — the map is rebuilt after fresh books are
+embedded, so entities do not lag the corpus; a failed rebuild is reported here
+and never fails the ingest — and `glossary` (`entries`, `added`). The glossary is a per-vault by-product: bilingual pairs
 harvested from the page text ("静态工作点 (quiescent operating point)") are merged
 into `.wiki/index/glossary.json`, capped at 4,000 entries and ranked by how many
 books use them. Chinese queries consume pairs seen at least five times unless
@@ -97,18 +99,21 @@ On first use it prepares its own environment: probes an explicit `pythonPath`, t
 private venv, then `python`; if none can import PyMuPDF it creates
 `<workspaceRoot>/.kb/venv` and installs PyMuPDF (mirror first, then pypi.org).
 
-Writes only `.wiki/index/chunks/<sha256>.jsonl` and `.wiki/index/catalog.json`
-(`schema: dsh-aikb/index@1`). A failing book does not abort the batch; the error
-is recorded per book.
+Writes only `.wiki/index/chunks/<sha256>.jsonl`, `.wiki/index/catalog.json`
+(`schema: dsh-aikb/index@1`) and — when the vault already has one —
+`.wiki/index/map.json`, which is rebuilt incrementally after the vector pass. A
+failing book does not abort the batch; the error is recorded per book.
 
 ## kb_query
 
 Search over the local chunk index, returning provenance for every hit. Lexical
 (BM25) by default; when `kb_embed` has built vectors, the query is embedded with
-the same model and the vector hits fill the tail of the list.
+the same model and the vector hits fill the tail of the list. With `rerank: true`
+the pool becomes hybrid — the lexical order **plus** the best vector hits go to
+the cross-encoder — so a page only the embedding found can still win.
 
-Retrieval is lexical-first, not rank-fused. Reciprocal rank fusion was tried and
-rejected: the gaps between adjacent RRF ranks are tiny (1/61 vs 1/62), so a page
+Without rerank, retrieval is lexical-first, not rank-fused. Reciprocal rank
+fusion was tried and rejected: the gaps between adjacent RRF ranks are tiny (1/61 vs 1/62), so a page
 that is mediocre in BM25 *and* mediocre in vector space beats the best lexical
 page — on this vault that replaced a correct datasheet page with an unrelated
 chapter. Instead BM25 fills all but the last `floor(topK × 0.25)` slots (never
@@ -120,6 +125,15 @@ Expect vector hits to be semantically right but page-imprecise: e5-small maps a
 section to the right topic yet can land ~20 pages away, and long Chinese
 technical text produces a compressed cosine range (0.85–0.93 even for unrelated
 chunks). Verify a vector-only hit on the original page before quoting it.
+
+Reference lists are downweighted to 0.35 for a topical question: a
+`References`/`参考文献` section, or a chunk whose first lines are one, is cheap to
+match for a generic phrase but never answers it. A citation-shaped query keeps
+full weight — arXiv/DOI/ISBN/ISSN, a URL, a `10.xxxx/` DOI, or a long quoted
+title — because there the reference entry is the target. Map aliases are held to
+the same standard: a bracket definition must be a 2–8 word definition phrase
+(not a heading such as Abstract/Introduction), and a hyphen counts as a word
+boundary, so `Self-RAG` does not widen through `RAG`.
 
 The vault's own markdown notes are searched on every query (`notesLayer: true`,
 the default; config key of the same name, settings toggle "同时检索笔记"). Note
@@ -183,7 +197,7 @@ list cost page hits, the five-mention gate added one Chinese page-5 hit, and
 widening English queries cost one hit on the small English set.
 
 `rerank: true` (or `rerankEnabled: true` in the plugin config) sends the 40
-best BM25 candidates through a local **bge-reranker-base** cross-encoder, which
+best candidates through a local **bge-reranker-base** cross-encoder, which
 scores each (query, passage) pair jointly and reorders the list. This attacks the
 dominant failure — the right chapter but a page 5–30 off — because a passage that
 merely repeats the words scores lower than the passage that answers them.
@@ -193,10 +207,14 @@ default; pass `rerankBlend: 0..1` to override): a pure cross-encoder sort scores
 15/26 and MRR 0.29 — the cross-encoder alone collapses a multi-page discussion
 onto one page, and the lexical half keeps the neighbouring pages alive. Over the
 38 Chinese questions the defaults hold 23/38 (`page@5`) against 21/38 pure and
-20/38 without reranking. Vector hits are deliberately left out of the
-candidate pool: on the 26-question set adding them dropped MRR from 0.30 to
-0.19, since a drifted vector page displaces a lexically exact one. The
-cross-encoder is tuned for Chinese questions: on 17 English textbook questions
+20/38 without reranking. The candidate pool is deliberately **hybrid**: it
+starts from the lexical/fused order and adds up to `max(8, floor(pool/2))`
+vector hits, deduplicated. The embedding pass costs ~1–2 s, but quality comes
+first here: a page the BM25 list never contained cannot be recovered by
+reranking, and tail-slot placement alone was not enough for paraphrased
+questions. The cross-encoder still arbitrates, so a drifted vector page must
+outscore the lexical candidates to move up. The cross-encoder is tuned for
+Chinese questions: on 17 English textbook questions
 plain BM25 already scored `page@1` 13/17 and MRR 0.85, while the blended rerank
 reaches 12/17 and 0.78 (page@5 15/17 vs 16/17) — better than the pure sort
 (8/17, 0.60) but still below no rerank, so it remains opt-in per query rather
@@ -230,10 +248,12 @@ searches on 12 of 38 questions; it is a cost knob, not a quality win (coverage <
 0.7 gives 20/38). Read it as a retry signal: below ~0.85 the books do not use the
 question's words, so rewrite the terms (synonym, English name, part number) or
 pass `queries`; at 1.0 prefer a single query.
-A fused list fills every slot, which means vector hits are deliberately skipped
-(no query embedding is computed). Do not combine fusion with `rerank`: on the
-same set the pair scored 13/26 and MRR 0.27, worse than fusion alone, because the
-cross-encoder pulls the widened list back onto single pages. English questions
+A fused list without `rerank` fills every slot from the fused lexical lists, so
+the vector tail is not added and no query embedding is computed. Ask for
+`rerank` when a fused query should also recall vector-only pages: the fused
+order seeds the hybrid pool. The earlier advice against combining fusion with
+rerank applied to the lexical-only pool; measure on your own corpus, since the
+widened list can still pull the cross-encoder onto single pages. English questions
 lose (17-question set: page@1 13/17 → 10/17, page@5 16/17 → 13/17, MRR 0.85 →
 0.67): an English restatement adds no vocabulary the textbook lacks, so one
 English query is enough. Blank and duplicate phrasings collapse back to the
@@ -427,9 +447,13 @@ A candidate survives when all of these hold:
 
 - cosine >= `minScore` (default `0.2`);
 - the target is not already linked from the source (a `[[name]]` in the body);
-- at least one shared term is rare (df <= max(3, 1.2% of notes)) - datasheet
+- at least one shared term is rare (df <= max(2, 1.2% of notes)) - datasheet
   notes that share only section headings like 引脚/单位/说明 are dropped, unless
   the cosine is >= 0.85 (near-duplicate notes);
+- on a vault under 12 notes, no term is globally rare, so a pair also survives
+  with cosine >= 0.12, at least three shared terms and an overlap coefficient
+  (shared mass over the shorter note) >= 0.45 - the short-note case that used to
+  produce zero candidates for two notes on the same subject;
 - at most two suggestions per note, one per unordered pair, then the top
   `limit` (default 40) by confidence;
 - compiled copies (`inbox/_compiled/`) are not scanned, and a draft is never
@@ -471,6 +495,12 @@ interpreter the venv was built from, with the venv's site-packages on `PYTHONPAT
 
 Cost on a 16-core box: ~7 chunks/s on 12 threads, so a 23k-chunk vault takes
 about an hour once; query embedding adds ~1–2 s (model load) to a search.
+
+The KB panel runs the same incremental pass in the background when it opens:
+books whose sidecar is missing or whose count no longer matches the catalog are
+re-embedded, the rest are skipped. The title bar shows a small transient
+"checking / updating" line and hides it as soon as the pass finishes; it is
+skipped entirely when writes or embeddings are off.
 
 Input: `{ vaultPath?: string, limit?: number, force?: boolean }`
 
@@ -570,7 +600,8 @@ and names the directory that now exists.
 ## kb_jobs
 
 Own the durable job queue. One JSON file survives restarts; this tool manages the
-records, the KB panel drains them. Nothing here runs a worker.
+records and the KB panel's background worker executes `judge`, `embed` and
+`ingest` jobs. Any other kind fails with `kb.job.unsupported`.
 
 Input: `{ action?: "list" | "enqueue" | "cancel" | "recover" | "prune" | "summary", kind?, label?, vault?, payload?, maxAttempts?, id?, keepDone?, status? }`
 
@@ -588,7 +619,10 @@ and carries a version so a future layout change can migrate it.
 
 A failed job returns to `pending` while `attempts < maxAttempts` (1-10, default 3) and
 becomes `failed` with `lastError` after the last attempt. `payload` is stored verbatim
-for the worker.
+for the worker. A queued `embed` repairs missing vectors; a queued `ingest`
+parses sources with PyMuPDF (payload accepts `paths`, `pathPrefix`, `limit` and
+`force`), then runs the vector pass and refreshes `.wiki/index/map.json`. OCR is
+not run from a queued ingest; call `kb_ingest` directly for scanned books.
 
 | Code | Meaning |
 | --- | --- |

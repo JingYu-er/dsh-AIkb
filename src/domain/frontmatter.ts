@@ -30,6 +30,15 @@ function stripQuotes(value: string): string {
   return trimmed;
 }
 
+/** YAML flow sequence (`[a, b]`); undefined keeps a scalar that merely starts with a bracket. */
+function parseInlineList(raw: string): string[] | undefined {
+  const trimmed = raw.trim();
+  if (trimmed.length < 2 || trimmed[0] !== '[' || trimmed[trimmed.length - 1] !== ']') return undefined;
+  const inner = trimmed.slice(1, -1).trim();
+  if (inner === '') return [];
+  return inner.split(',').map((item) => stripQuotes(item));
+}
+
 /** Read the leading YAML block. Anything after the closing fence is the body. */
 export function parseDraft(text: string): ParsedDraft {
   const open = OPEN.exec(text);
@@ -55,7 +64,8 @@ export function parseDraft(text: string): ParsedDraft {
         entries.push([name, current.list]);
       } else {
         current = undefined;
-        entries.push([name, stripQuotes(raw)]);
+        const inline = parseInlineList(raw);
+        entries.push([name, inline === undefined ? stripQuotes(raw) : inline]);
       }
       continue;
     }
