@@ -157,8 +157,13 @@ test('vault init creates a skeleton, registers it and honours the write switch',
   const vaults = await get('/api/vaults');
   assert.equal(vaults.vaults.length, 3, 'the init must append, not replace');
   assert.equal(vaults.activeVault, created.body.registered.id);
+  writeFileSync(join(dir, 'sample.pdf'), '%PDF-1.4' + NL);
+  writeFileSync(join(dir, 'sample.png'), 'png');
   const notes = await get('/api/notes');
   assert.ok(notes.notes.includes('index.md'), 'the new vault is what the notes API now reads');
+  assert.ok(notes.files.includes('sample.pdf'), 'the notes API must expose PDF attachments to the tree');
+  assert.ok(notes.files.includes('sample.png'), 'the notes API must expose image attachments to the tree');
+  assert.equal(notes.notes.includes('sample.pdf'), false, 'attachments stay out of the markdown note list');
 
   const current = await get('/api/config');
   const off = await post('/api/config', { allowWrites: false, expectRevision: current.revision });

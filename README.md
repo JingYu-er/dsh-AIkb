@@ -60,6 +60,7 @@ tables, callouts, code blocks with a copy button, wikilinks, tags, local attachm
 and formulas. KaTeX loads from jsDelivr on first
 use; when it cannot load, the TeX source stays visible instead of an empty box.
 Images use `/api/asset` relative to the open note and never escape the vault.
+PDFs and images also appear in the same tree (with their own icons); clicking one previews it in place, and PDFs fall back to the "在新页打开" link when the embedded viewer is unavailable.
 Saves keep the mtime conflict check and per-note history; Ctrl/Cmd+S forces an
 immediate save.
 

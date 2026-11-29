@@ -147,6 +147,15 @@ button{font-family:inherit}
 .editor-foot{flex:none;display:flex;justify-content:space-between;gap:10px;padding:6px 24px 9px;color:#606067;font-size:10.5px;border-top:1px solid #222225;white-space:nowrap}
 #pwrap{flex:1;min-width:0;overflow:hidden;background:var(--bg);display:flex;flex-direction:column}
 #preview{flex:1;min-height:0;overflow:auto;padding:24px 44px 64px;color:#d4d4d9;font:15px/1.8 -apple-system,"Segoe UI",system-ui,sans-serif}
+.asset{display:flex;flex-direction:column;gap:12px;min-height:100%}
+.asset-bar{display:flex;align-items:center;gap:12px;padding:0 2px 10px;border-bottom:1px solid #2a2a30;color:#c5c5cb;font-size:13px}
+.asset-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.asset-open{margin-left:auto;color:#d8bd78;text-decoration:none;white-space:nowrap}
+.asset-open:hover{text-decoration:underline}
+.asset-frame{width:100%;min-height:70vh;flex:1;border:0;border-radius:8px;background:#fff}
+.asset-image{display:flex;align-items:flex-start;justify-content:center;padding:6px 0 0}
+.asset-image img{max-width:100%;height:auto;border-radius:8px;background:#fff}
+.asset-note{color:#8b96a8;font-size:12px;line-height:1.6}
 #pane[data-mode="live"] #ewrap{display:none}
 #livefoot{flex:none}
 #pane[data-mode="source"] #pwrap{display:none}
@@ -250,8 +259,8 @@ button{font-family:inherit}
 </header>
 <main>
   <aside id="side">
-    <div class="side-head"><span class="side-title">笔记</span><span id="count">0 篇</span></div>
-    <div class="side-tools"><input id="filter" placeholder="过滤笔记…" aria-label="过滤笔记"><button id="expandall" title="展开全部文件夹">展开</button><button id="collapseall" title="收起全部文件夹">收起</button></div>
+    <div class="side-head"><span class="side-title">文件</span><span id="count">0 篇</span></div>
+    <div class="side-tools"><input id="filter" placeholder="过滤文件…" aria-label="过滤文件"><button id="expandall" title="展开全部文件夹">展开</button><button id="collapseall" title="收起全部文件夹">收起</button></div>
     <div id="tree"></div>
   </aside>
   <div class="split" data-el="side" data-dir="l"></div>
@@ -307,7 +316,7 @@ button{font-family:inherit}
 <script>
 var NL=String.fromCharCode(10);
 window.onerror=function(m,src,line,col){var s=document.getElementById("status");if(s){s.textContent="脚本错误: "+m+" @"+line+":"+col;s.style.color="#d98a8a"}};
-var notes=[],current="",expanded={},tree=null,currentMtime=0,dCur={kind:"",path:""},linksOpen=false;
+var notes=[],files=[],current="",expanded={},tree=null,currentMtime=0,dCur={kind:"",path:""},linksOpen=false;
 var byId={};
 ["tree","editor","path","save","status","filter","q","hits","search","pane","links","linkstoggle","linkcount","drafts","dlist","dtext","dreport","dpath","dcompile","dpreview","dconfirm","withNotes","t-notes","t-search","t-drafts","t-links","t-review","queue","qlist","qview","qpath","qhint","qtexts","qnewname","qnewtext","qoldname","qoldtext","qrows","qreport","qscanreview","qarchive","qscanlimit","qshowall","qjudge","qjudgeai","plinks","pview","ppath","ptext","pside","phint","pcands","preport","prefresh","vaultsel","histbtn","histrow","histsel","histload","histrestore","histmsg","fb","maint"].forEach(function(id){byId[id]=document.getElementById(id)});
 function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;")}
@@ -329,7 +338,7 @@ applySavedWidths();Array.prototype.forEach.call(document.querySelectorAll(".spli
 function build(list){var root={dirs:{},files:[]};list.forEach(function(p){var parts=p.split("/");var name=parts.pop();var node=root;parts.forEach(function(d){node.dirs[d]=node.dirs[d]||{dirs:{},files:[]};node=node.dirs[d]});node.files.push({name:name,path:p})});return root}
 function expandAncestors(path){var parts=path.split("/");parts.pop();var acc="";parts.forEach(function(d){acc=acc===""?d:acc+"/"+d;expanded[acc]=true})}
 function renderNode(node,prefix,depth){var html="";var dirs=Object.keys(node.dirs).sort(function(a,b){return a.localeCompare(b)});dirs.forEach(function(d){var path=prefix===""?d:prefix+"/"+d;var open=expanded[path]===true;html+='<div class="row" data-d="'+esc(path)+'"><span class="arrow">'+(open?"▾":"▸")+"</span>"+esc(d)+"</div>";if(open)html+='<div class="folder">'+renderNode(node.dirs[d],path,depth+1)+"</div>"});node.files.slice().sort(function(a,b){return a.name.localeCompare(b.name)}).forEach(function(f){html+='<div class="row note'+(f.path===current?" on":"")+'" data-p="'+esc(f.path)+'">'+esc(f.name)+"</div>"});return html}
-function render(){var f=byId.filter.value.trim().toLowerCase();if(f!==""){var hits=notes.filter(function(n){return n.toLowerCase().indexOf(f)>=0}).slice(0,300);byId.tree.innerHTML=hits.map(function(n){return '<div class="row note" data-p="'+esc(n)+'">'+esc(n)+"</div>"}).join("")||'<div class="row">无匹配</div>';return}byId.tree.innerHTML=renderNode(tree,"",0)}
+function render(){var f=byId.filter.value.trim().toLowerCase();if(f!==""){var hits=files.filter(function(n){return n.toLowerCase().indexOf(f)>=0}).slice(0,300);byId.tree.innerHTML=hits.map(function(n){return '<div class="row note" data-p="'+esc(n)+'">'+esc(n)+"</div>"}).join("")||'<div class="row">无匹配</div>';return}byId.tree.innerHTML=renderNode(tree,"",0)}
 byId.tree.addEventListener("click",function(e){var dir=e.target.closest("[data-d]");if(dir){var p=dir.getAttribute("data-d");expanded[p]=!expanded[p];render();return}var note=e.target.closest(".note");if(note){var np=note.getAttribute("data-p");if(curTab==="links"){if(/^inbox\//i.test(np)){byId.ppath.textContent=np;byId.ptext.textContent="";byId.pcands.innerHTML="";byId.phint.textContent="这是收件箱/队列文件，不是正式笔记：入链只对正式笔记计算。"}else{selectPNote(np)}}else{openNote(np)}}});
 async function openNote(p){current=p;expandAncestors(p);render();try{var r=await fetch("/api/note?path="+encodeURIComponent(p));var j=await r.json();if(!j.ok){byId.status.textContent="读取失败";return}byId.path.textContent=p;byId.editor.value=j.text;currentMtime=j.mtime||0;byId.save.disabled=false;byId.fb.disabled=false;byId.histbtn.disabled=false;byId.histrow.style.display="none";byId.histsel.innerHTML="";byId.histmsg.textContent="";byId.status.textContent="";loadLinks(p)}catch(err){byId.status.textContent="读取失败"}}
 async function loadLinks(p){try{var r=await fetch("/api/links?path="+encodeURIComponent(p));var j=await r.json();if(!j.ok){byId.links.innerHTML="";setLinksOpen(false);setLinkCount(0,0);return}var html="";if(j.out.length)html+='<div class="grp">出链 '+j.out.length+"</div>"+j.out.map(function(l){if(!l.path)return '<div class="lk broken">'+esc(l.raw)+"（断链）</div>";if(l.kind==="file")return '<div class="lk file">'+esc(l.raw)+"（附件）</div>";return '<div class="lk" data-p="'+esc(l.path)+'">'+esc(l.raw)+"</div>"}).join("");if(j.back.length)html+='<div class="grp">反链 '+j.back.length+"</div>"+j.back.map(function(b){return '<div class="lk" data-p="'+esc(b)+'">'+esc(b)+"</div>"}).join("");byId.links.innerHTML=html||'<div class="grp">没有 wikilink</div>';setLinkCount(j.out.length,j.back.length);byId.links.style.display=linksOpen?"block":"none"}catch(err){}}
@@ -383,7 +392,7 @@ byId.fb.onclick=async function(){
   }catch(err){byId.status.textContent="反馈失败："+err}
 };
 byId.filter.oninput=render;
-async function load(){try{var r=await fetch("/api/notes");var j=await r.json();if(!j.ok)throw new Error("bad");notes=j.notes||[];tree=build(notes);byId.status.textContent=notes.length+" 篇笔记";render()}catch(err){byId.status.textContent="知识库服务正在启动…";setTimeout(load,1500)}}
+async function load(){try{var r=await fetch("/api/notes");var j=await r.json();if(!j.ok)throw new Error("bad");notes=j.notes||[];files=j.files||notes;tree=build(files);var attach=files.filter(function(f){return /\.(pdf|png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i.test(f)}).length;byId.status.textContent=notes.length+" 篇笔记 · "+attach+" 个附件";render()}catch(err){byId.status.textContent="知识库服务正在启动…";setTimeout(load,1500)}}
 function showTab(which){curTab=which;["notes","search","drafts","links","review"].forEach(function(k){byId["t-"+k].classList.toggle("on",which===k)});byId.pane.style.display=which==="notes"?"flex":"none";byId.search.style.display=which==="search"?"flex":"none";byId.drafts.style.display=which==="drafts"?"flex":"none";byId.plinks.style.display=which==="links"?"flex":"none";byId.queue.style.display=which==="review"?"flex":"none";if(which==="drafts")loadDrafts();if(which==="links"){if(pCur!==""){loadPossible()}else{byId.phint.textContent="点击左侧目录中的笔记：这里会同时显示它的内容和可能相关的笔记。"}}if(which==="review")loadQueues()}
 byId["t-notes"].onclick=function(){showTab("notes")};byId["t-search"].onclick=function(){showTab("search")};byId["t-drafts"].onclick=function(){showTab("drafts")};byId["t-links"].onclick=function(){showTab("links")};byId["t-review"].onclick=function(){showTab("review")};
 async function loadVaults(){

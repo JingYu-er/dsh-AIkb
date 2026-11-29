@@ -13,6 +13,7 @@
   });
 
   var noteMode = 'live';
+  var currentKind = 'note';
 
   var dirty = false;
   var previewTimer = null;
@@ -25,6 +26,22 @@
 
   function iconFile() {
     return '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.8h5l3 3v9.4H4z" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M9 1.9v3.1h3" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
+  }
+  function iconPdf() {
+    return '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.8h5l3 3v9.4H4z" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M9 1.9v3.1h3" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M5.2 9.2h1.1a1 1 0 0 1 0 2H5.4v1.1M8.1 9.2h1.2a1.1 1.1 0 0 1 0 2.2H8.1zM11.3 9.2v3.2" fill="none" stroke="currentColor" stroke-width=".9" stroke-linecap="round"/></svg>';
+  }
+  function iconImage() {
+    return '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.4" y="3.1" width="11.2" height="9.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="6" cy="6.4" r="1.1" fill="currentColor"/><path d="M3.2 11.5l3-3 2.1 2 1.5-1.4 3 2.4" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>';
+  }
+  function isAttachmentName(name) {
+    return /\.(pdf|png|jpe?g|gif|webp|svg|bmp|avif|ico)(?:$|[?#])/i.test(String(name || ''));
+  }
+  function treeKind(name) {
+    if (isAttachmentName(name)) return /\.pdf(?:$|[?#])/i.test(String(name || '')) ? 'pdf' : 'image';
+    return 'note';
+  }
+  function isTreeFile(name) {
+    return /\.(md|pdf|png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i.test(String(name || ''));
   }
   function iconFolder(open) {
     return '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="' + (open
@@ -43,10 +60,12 @@
         + '<span class="lbl">' + safe(dir) + '</span></div>';
       if (open) html += '<div class="folder">' + renderNode(node.dirs[dir], path) + '</div>';
     });
-    node.files.slice().sort(function (a, b) { return a.name.localeCompare(b.name, 'zh'); }).forEach(function (file) {
-      var label = file.name.replace(/\.md$/i, '');
-      html += '<div class="tree-row note' + (file.path === current ? ' on' : '') + '" data-p="' + attr(file.path) + '" title="' + attr(file.path) + '">'
-        + '<span class="tw"></span><span class="ico-wrap">' + iconFile() + '</span>'
+    node.files.filter(function (file) { return isTreeFile(file.name); }).sort(function (a, b) { return a.name.localeCompare(b.name, 'zh'); }).forEach(function (file) {
+      var kind = treeKind(file.name);
+      var label = kind === 'note' ? file.name.replace(/\.md$/i, '') : file.name;
+      var icon = kind === 'pdf' ? iconPdf() : (kind === 'image' ? iconImage() : iconFile());
+      html += '<div class="tree-row ' + (kind === 'note' ? 'note' : 'file ' + kind) + (file.path === current ? ' on' : '') + '" data-p="' + attr(file.path) + '" title="' + attr(file.path) + '">'
+        + '<span class="tw"></span><span class="ico-wrap">' + icon + '</span>'
         + '<span class="lbl">' + safe(label) + '</span></div>';
     });
     return html;
@@ -58,17 +77,23 @@
     var filter = byId.filter ? byId.filter.value.trim().toLowerCase() : '';
     var html;
     if (filter !== '') {
-      var hits = notes.filter(function (note) { return note.toLowerCase().indexOf(filter) >= 0; }).slice(0, 300);
-      html = hits.map(function (note) {
-        return '<div class="tree-row note" data-p="' + attr(note) + '" title="' + attr(note) + '">'
-          + '<span class="tw"></span><span class="ico-wrap">' + iconFile() + '</span>'
-          + '<span class="lbl">' + safe(note.replace(/\.md$/i, '')) + '</span></div>';
-      }).join('') || '<div class="tree-empty">没有匹配的笔记</div>';
+      var hits = files.filter(function (file) { return isTreeFile(file) && file.toLowerCase().indexOf(filter) >= 0; }).slice(0, 300);
+      html = hits.map(function (file) {
+        var kind = treeKind(file);
+        var label = kind === 'note' ? file.replace(/\.md$/i, '') : file;
+        var icon = kind === 'pdf' ? iconPdf() : (kind === 'image' ? iconImage() : iconFile());
+        return '<div class="tree-row ' + (kind === 'note' ? 'note' : 'file ' + kind) + '" data-p="' + attr(file) + '" title="' + attr(file) + '">'
+          + '<span class="tw"></span><span class="ico-wrap">' + icon + '</span>'
+          + '<span class="lbl">' + safe(label) + '</span></div>';
+      }).join('') || '<div class="tree-empty">没有匹配的文件</div>';
     } else {
       html = renderNode(tree, '');
     }
     if (byId.tree.innerHTML !== html) byId.tree.innerHTML = html;
-    if (byId.count) byId.count.textContent = notes.length + ' 篇';
+    if (byId.count) {
+      var attachments = files.filter(function (file) { return isTreeFile(file) && treeKind(file) !== 'note'; }).length;
+      byId.count.textContent = notes.length + ' 篇 · ' + attachments + ' 附件';
+    }
   }
 
   function allFolders(node, prefix, out) {
@@ -287,6 +312,7 @@
   /* ---- Live rendering --------------------------------------------------------- */
   function renderLive() {
     if (!byId.preview) return;
+    if (currentKind !== 'note') return;
     if (noteMode !== 'live') { updateStats(); return; }
     if (editing) return;
     var src = (byId.editor && byId.editor.value) || '';
@@ -449,9 +475,31 @@
     });
   }
 
+  function resolveAttachment(raw) {
+    if (!isAttachmentName(raw)) return '';
+    var clean = String(raw || '').split('#')[0].trim();
+    if (clean === '') return '';
+    if (files.indexOf(clean) >= 0) return clean;
+    var dir = current.indexOf('/') >= 0 ? current.slice(0, current.lastIndexOf('/')) : '';
+    if (dir !== '') {
+      var local = dir + '/' + clean;
+      if (files.indexOf(local) >= 0) return local;
+    }
+    var base = clean.split('/').pop().toLowerCase();
+    var candidates = files.filter(function (file) { return file.split('/').pop().toLowerCase() === base; });
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1 && dir !== '') {
+      var same = candidates.filter(function (file) { return file.indexOf(dir + '/') === 0; });
+      if (same.length === 1) return same[0];
+    }
+    return candidates[0] || '';
+  }
+
   function resolveWiki(target) {
     var raw = String(target || '').trim().replace(/\\/g, '/');
     if (raw === '') return '';
+    var attachment = resolveAttachment(raw);
+    if (attachment) return attachment;
     var withMd = /\.md$/i.test(raw) ? raw : raw + '.md';
     var exact = notes.indexOf(withMd);
     if (exact >= 0) return withMd;
@@ -472,7 +520,70 @@
     return candidates[0] || '';
   }
 
-  async function openNote(p) {
+  function setModeEnabled(on) {
+    if (!byId.modeSeg) return;
+    Array.prototype.forEach.call(byId.modeSeg.querySelectorAll('button'), function (button) {
+      button.disabled = !on;
+    });
+  }
+
+  function attachmentUrl(p) {
+    return '/api/asset?from=&name=' + encodeURIComponent(p);
+  }
+
+  function showAttachment(p, heading) {
+    var page = /(?:^|&)page=(\d+)/.exec(String(heading || ''));
+    var href = attachmentUrl(p);
+    var view = page ? href + '#page=' + page[1] : href;
+    var name = p.split('/').pop();
+    var kind = treeKind(p);
+    var bar = '<div class="asset-bar"><span class="asset-name">' + safe(name) + '</span>'
+      + '<a class="asset-open" href="' + attr(view) + '" target="_blank" rel="noreferrer">在新页打开</a></div>';
+    var body;
+    if (kind === 'image') {
+      body = '<div class="asset-image"><a href="' + attr(view) + '" target="_blank" rel="noreferrer">'
+        + '<img src="' + attr(href) + '" alt="' + attr(name) + '"></a></div>';
+    } else {
+      body = '<iframe class="asset-frame" src="' + attr(view) + '" title="' + attr(name) + '"></iframe>'
+        + '<div class="asset-note">PDF 用浏览器内置阅读器显示；若区域空白，点右上角“在新页打开”。</div>';
+    }
+    byId.preview.innerHTML = '<div class="asset">' + bar + body + '</div>';
+    byId.preview.scrollTop = 0;
+  }
+
+  async function openAttachment(p, heading) {
+    if (dirty && current && currentKind === 'note') {
+      await saveNow(true);
+      if (dirty && !confirm('「' + current + '」还有未保存的修改，确定要打开附件吗？')) return;
+    }
+    cancelSaveTimer();
+    editing = null;
+    current = p;
+    currentKind = 'attachment';
+    expandAncestors(p);
+    renderTree();
+    byId.path.textContent = p;
+    byId.path.title = p;
+    byId.editor.value = '';
+    currentMtime = 0;
+    byId.save.disabled = true;
+    byId.fb.disabled = true;
+    byId.histbtn.disabled = true;
+    byId.histrow.style.display = 'none';
+    byId.histsel.innerHTML = '';
+    byId.histmsg.textContent = '';
+    byId.status.textContent = '';
+    setDirty(false);
+    setModeEnabled(false);
+    applyMode('live');
+    showAttachment(p, heading);
+    setLinkCount(0, 0);
+    setLinksOpen(false);
+    try { localStorage.setItem('kb.lastNote', p); } catch (err) {}
+  }
+
+  async function openNote(p, heading) {
+    if (isAttachmentName(p)) return openAttachment(p, heading);
     if (dirty && current) {
       await saveNow(true);
       if (dirty && !confirm('「' + current + '」还有未保存的修改，确定要换一篇吗？')) return;
@@ -480,6 +591,8 @@
     cancelSaveTimer();
     editing = null;
     current = p;
+    currentKind = 'note';
+    setModeEnabled(true);
     expandAncestors(p);
     renderTree();
     try {
@@ -527,9 +640,10 @@
         renderTree();
         return;
       }
-      var note = event.target.closest('.note');
+      var note = event.target.closest('.tree-row[data-p]');
       if (!note) return;
       var next = note.getAttribute('data-p');
+      if (isAttachmentName(next)) { openNote(next); return; }
       if (typeof curTab !== 'undefined' && curTab === 'links') {
         if (/^inbox\//i.test(next)) {
           byId.ppath.textContent = next;
@@ -624,8 +738,8 @@
     if (wiki) {
       event.preventDefault();
       var target = resolveWiki(wiki.getAttribute('data-wiki'));
-      if (target) openNote(target);
-      else byId.status.textContent = '找不到笔记：' + wiki.getAttribute('data-wiki');
+      if (target) openNote(target, wiki.getAttribute('data-heading') || '');
+      else byId.status.textContent = '找不到文件：' + wiki.getAttribute('data-wiki');
       return;
     }
     var copy = event.target.closest('.copycode');
@@ -670,8 +784,8 @@
     try { last = localStorage.getItem('kb.lastNote') || ''; } catch (err) {}
     if (last === '') return;
     (function waitForNotes() {
-      if (notes.length === 0 && tries++ < 40) { setTimeout(waitForNotes, 150); return; }
-      if (notes.indexOf(last) >= 0 && current === '') openNote(last);
+      if (files.length === 0 && tries++ < 40) { setTimeout(waitForNotes, 150); return; }
+      if ((files.indexOf(last) >= 0 || notes.indexOf(last) >= 0) && current === '') openNote(last);
     })();
   }
 

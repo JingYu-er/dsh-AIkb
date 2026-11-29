@@ -239,6 +239,7 @@ const ASSET_TYPES = new Map([
   ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'],
   ['.gif', 'image/gif'], ['.webp', 'image/webp'], ['.svg', 'image/svg+xml'],
   ['.avif', 'image/avif'], ['.bmp', 'image/bmp'],
+  ['.pdf', 'application/pdf'],
 ]);
 
 /**
@@ -824,7 +825,7 @@ const createUiServer = () => createServer(async (req, res) => {
     }
     if (url.pathname === '/api/notes') {
       const vault = vaultFor(url.searchParams.get('address') || '');
-      return send(200, 'application/json', JSON.stringify({ ok: true, vault, notes: listNotes(vault) }));
+      return send(200, 'application/json', JSON.stringify({ ok: true, vault, notes: listNotes(vault), files: listFiles(vault) }));
     }
     if (url.pathname === '/api/config' && req.method === 'GET') {
       const loaded = loadConfigCached();

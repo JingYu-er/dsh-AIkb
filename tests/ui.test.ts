@@ -59,6 +59,10 @@ test('the note workspace scripts load after the page script and parse', () => {
   assert.match(html, /#links\{display:none/, 'the link drawer must start hidden');
   assert.ok(controllerSource.includes('AUTOSAVE_MS'), 'the note controller must autosave');
   assert.ok(controllerSource.includes('scheduleSave'), 'autosave must be scheduled from edits');
+  assert.ok(controllerSource.includes('openAttachment'), 'attachments must open in the pane');
+  assert.ok(controllerSource.includes('isAttachmentName'), 'the tree and wikilinks must recognise attachments');
+  assert.ok(controllerSource.includes('asset-frame'), 'PDF attachments need an embedded viewer');
+  assert.match(html, /\.asset-frame\{/, 'the attachment viewer needs styles');
 });
 
 test('the client panel loads and renders without a browser', async () => {
