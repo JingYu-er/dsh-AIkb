@@ -62,6 +62,7 @@ test('the note workspace scripts load after the page script and parse', () => {
   assert.ok(controllerSource.includes('openAttachment'), 'attachments must open in the pane');
   assert.ok(controllerSource.includes('isAttachmentName'), 'the tree and wikilinks must recognise attachments');
   assert.ok(controllerSource.includes('asset-frame'), 'PDF attachments need an embedded viewer');
+  assert.match(controllerSource, /var target = resolveAttachment\(name\) \|\| name;/, 'short Obsidian embeds must resolve before the asset request');
   assert.match(html, /\.asset-frame\{/, 'the attachment viewer needs styles');
 });
 

@@ -78,6 +78,20 @@ test('a custom math renderer receives inline and display mode', () => {
   assert.ok(html.includes('<katex data-d="0">x</katex>'));
 });
 
+test('display math on a text line renders as display math', () => {
+  const R = renderer();
+  const md = '则$$I_{S}=\\frac{V_{S}}{Z_{CS}}\\tag{1}$$其中$V_{S}$是电压，且$$I_{S}^{\\prime}$$结束。';
+  const html = R.render(md, {
+    math: (tex: string, display: boolean) => '<katex data-d="' + (display ? '1' : '0') + '">' + tex + '</katex>',
+  });
+  assert.equal((html.match(/data-d="1"/g) || []).length, 2, 'both $$ blocks use display mode');
+  assert.equal((html.match(/data-d="0"/g) || []).length, 1, 'the single-dollar formula stays inline');
+  assert.ok(html.includes('其中'), 'text after a display formula is preserved');
+  assert.ok(html.includes('结束'), 'text after the second display formula is preserved');
+  assert.ok(html.includes('\\tag{1}'), 'the tag survives');
+  assert.equal(html.includes('math-src'), false, 'display math is not left as raw source');
+});
+
 test('tables pass renderer options to their cells', () => {
   const R = renderer();
   const md = ['| a | b |', '| --- | --- |', '| [[目标]] | $x$ |'].join(NL);

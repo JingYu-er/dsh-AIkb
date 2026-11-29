@@ -190,6 +190,10 @@
     value = value.replace(/\x60([^\x60\n]+)\x60/g, function (m, code) {
       return stash('<code>' + code + '</code>');
     });
+    // Display math may share a line with text (Obsidian allows `则$$...$$其中`).
+    value = value.replace(/\$\$([\s\S]+?)\$\$/g, function (m, tex) {
+      return stash(renderMath(unesc(tex), true, opts));
+    });
     // Inline math.
     value = value.replace(/\$([^$\n]+)\$/g, function (m, tex) {
       return stash(renderMath(unesc(tex), false, opts));

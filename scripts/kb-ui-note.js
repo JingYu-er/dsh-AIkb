@@ -209,7 +209,10 @@
   }
 
   function assetUrl(name) {
-    return '/api/asset?from=' + encodeURIComponent(current || '') + '&name=' + encodeURIComponent(name);
+    // Obsidian embeds usually name a file without its folder; resolve the short
+    // name against the vault file list before asking the asset route.
+    var target = resolveAttachment(name) || name;
+    return '/api/asset?from=' + encodeURIComponent(current || '') + '&name=' + encodeURIComponent(target);
   }
 
   /* ---- Markdown block scanner -------------------------------------------------
