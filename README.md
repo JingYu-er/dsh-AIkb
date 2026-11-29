@@ -14,7 +14,7 @@ auditor — never the engineer who reads the textbook for you.
 ## Status
 
 The read path, the compile loop and the global layer (map, facts, memory) are
-implemented and tested (415 unit tests):
+implemented and tested (422 unit tests):
 
 | Tool | Purpose |
 | --- | --- |
@@ -98,6 +98,7 @@ immediate save.
 
 | dsh-AIkb | Verified DSH |
 | --- | --- |
+| 0.1.4 | 0.2.2-rc.1 |
 | 0.1.3 | 0.2.2-rc.1 |
 | 0.1.2 | 0.2.2-rc.1 |
 | 0.2.0 | 0.2.2-rc.1 |
@@ -105,7 +106,39 @@ immediate save.
 A row is added only after the plugin was run against that DSH build; newer builds
 may work but stay unverified until then.
 
-## Install (local, development)
+## Install
+
+Requires Node >=22 and an existing DSH profile (DSH creates one on first run).
+
+```bash
+cd dsh-AIkb
+npm install --ignore-scripts
+npm run build
+node scripts/install.mjs
+```
+
+The installer finds `~/.dsh/profiles/*`, asks which profile to use, and then:
+
+- adds `dsh-aikb` to the profile's `dependencies` and `dsh.profile.bundles`;
+- creates or updates the `dsh-aikb` entry in the profile's `cordis.patch.yml`;
+- registers the vault in `~/.dsh-aikb/config.json` (skip with `--no-config`);
+- runs `pnpm install` in the profile.
+
+Every file it changes is first copied to `<file>.dsh-aikb-<timestamp>.bak`. Restart DSH afterwards.
+
+Non-interactive:
+
+```bash
+node scripts/install.mjs \
+  --profile desktop \
+  --vault D:/path/to/MyObsidian \
+  --allow-writes \
+  --yes
+```
+
+Useful flags: `--dry-run` (print the plan, write nothing), `--read-only`, `--activate` (make this vault active), `--skip-build`, `--skip-install`, `--help`.
+
+### Manual fallback
 
 1. Build:
 
