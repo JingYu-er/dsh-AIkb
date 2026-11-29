@@ -225,8 +225,14 @@ button{font-family:inherit}
 .md-block.editing .live-src{display:block;width:100%;min-height:1.7em;margin:0;padding:0;border:0;outline:none;resize:none;overflow:hidden;background:transparent;color:#d4d4d9;font:13.5px/1.75 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2;white-space:pre-wrap}
 .live-empty{padding:24px 0;color:#606067;font-size:13px}
 #livefoot{border-top:0;padding-top:0}
+#livefoot .foot-right{display:flex;align-items:center;gap:12px;min-width:0}
+#livefoot #livehint{overflow:hidden;text-overflow:ellipsis}
+#linkstoggle{border:0;background:transparent;color:#606067;padding:0;font:inherit;cursor:pointer;white-space:nowrap}
+#linkstoggle:hover,#linkstoggle[aria-expanded="true"]{color:#cfe3ff}
+#linkstoggle::after{content:"▸";margin-left:4px}
+#linkstoggle[aria-expanded="true"]::after{content:"▾"}
 
-#links{border-top:1px solid var(--line);background:#1b1b1e;padding:8px 14px;max-height:28%;overflow:auto;font-size:11.5px}
+#links{display:none;border-top:1px solid var(--line);background:#1b1b1e;padding:8px 14px;max-height:28%;overflow:auto;font-size:11.5px}
 .lk{color:#b49cff}
 .lk:hover{text-decoration:underline}
 
@@ -259,7 +265,7 @@ button{font-family:inherit}
     <div id="histrow"><select id="histsel"></select><button id="histload">载入这一版</button><button id="histrestore">恢复这一版</button><span id="histmsg"></span></div>
     <div id="nbody">
       <div id="ewrap"><textarea id="editor" spellcheck="false" placeholder="从左侧选一篇笔记，或直接开始写…"></textarea><div class="editor-foot"><span id="wc2">0 字</span><span>Markdown · 自动保存</span></div></div>
-      <div id="pwrap"><article id="preview" class="md"></article><div class="editor-foot" id="livefoot"><span id="wc">0 字</span><span id="livehint">点击任意块就地编辑 · Esc 取消 · 自动保存</span></div></div>
+      <div id="pwrap"><article id="preview" class="md"></article><div class="editor-foot" id="livefoot"><span id="wc">0 字</span><span class="foot-right"><span id="livehint">点击任意块就地编辑 · Esc 取消 · 自动保存</span><button type="button" id="linkstoggle" class="footbtn" aria-expanded="false" title="显示出链与反链">链接 <span id="linkcount">0/0</span></button></span></div></div>
     </div>
     <div id="links"></div>
   </div>
@@ -301,9 +307,9 @@ button{font-family:inherit}
 <script>
 var NL=String.fromCharCode(10);
 window.onerror=function(m,src,line,col){var s=document.getElementById("status");if(s){s.textContent="脚本错误: "+m+" @"+line+":"+col;s.style.color="#d98a8a"}};
-var notes=[],current="",expanded={},tree=null,currentMtime=0,dCur={kind:"",path:""};
+var notes=[],current="",expanded={},tree=null,currentMtime=0,dCur={kind:"",path:""},linksOpen=false;
 var byId={};
-["tree","editor","path","save","status","filter","q","hits","search","pane","links","drafts","dlist","dtext","dreport","dpath","dcompile","dpreview","dconfirm","withNotes","t-notes","t-search","t-drafts","t-links","t-review","queue","qlist","qview","qpath","qhint","qtexts","qnewname","qnewtext","qoldname","qoldtext","qrows","qreport","qscanreview","qarchive","qscanlimit","qshowall","qjudge","qjudgeai","plinks","pview","ppath","ptext","pside","phint","pcands","preport","prefresh","vaultsel","histbtn","histrow","histsel","histload","histrestore","histmsg","fb","maint"].forEach(function(id){byId[id]=document.getElementById(id)});
+["tree","editor","path","save","status","filter","q","hits","search","pane","links","linkstoggle","linkcount","drafts","dlist","dtext","dreport","dpath","dcompile","dpreview","dconfirm","withNotes","t-notes","t-search","t-drafts","t-links","t-review","queue","qlist","qview","qpath","qhint","qtexts","qnewname","qnewtext","qoldname","qoldtext","qrows","qreport","qscanreview","qarchive","qscanlimit","qshowall","qjudge","qjudgeai","plinks","pview","ppath","ptext","pside","phint","pcands","preport","prefresh","vaultsel","histbtn","histrow","histsel","histload","histrestore","histmsg","fb","maint"].forEach(function(id){byId[id]=document.getElementById(id)});
 function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;")}
 var WIDTH_KEY="kbUiWidths";
 function savedWidths(){try{return JSON.parse(localStorage.getItem(WIDTH_KEY)||"{}")}catch(e){return {}}}
@@ -326,7 +332,10 @@ function renderNode(node,prefix,depth){var html="";var dirs=Object.keys(node.dir
 function render(){var f=byId.filter.value.trim().toLowerCase();if(f!==""){var hits=notes.filter(function(n){return n.toLowerCase().indexOf(f)>=0}).slice(0,300);byId.tree.innerHTML=hits.map(function(n){return '<div class="row note" data-p="'+esc(n)+'">'+esc(n)+"</div>"}).join("")||'<div class="row">无匹配</div>';return}byId.tree.innerHTML=renderNode(tree,"",0)}
 byId.tree.addEventListener("click",function(e){var dir=e.target.closest("[data-d]");if(dir){var p=dir.getAttribute("data-d");expanded[p]=!expanded[p];render();return}var note=e.target.closest(".note");if(note){var np=note.getAttribute("data-p");if(curTab==="links"){if(/^inbox\//i.test(np)){byId.ppath.textContent=np;byId.ptext.textContent="";byId.pcands.innerHTML="";byId.phint.textContent="这是收件箱/队列文件，不是正式笔记：入链只对正式笔记计算。"}else{selectPNote(np)}}else{openNote(np)}}});
 async function openNote(p){current=p;expandAncestors(p);render();try{var r=await fetch("/api/note?path="+encodeURIComponent(p));var j=await r.json();if(!j.ok){byId.status.textContent="读取失败";return}byId.path.textContent=p;byId.editor.value=j.text;currentMtime=j.mtime||0;byId.save.disabled=false;byId.fb.disabled=false;byId.histbtn.disabled=false;byId.histrow.style.display="none";byId.histsel.innerHTML="";byId.histmsg.textContent="";byId.status.textContent="";loadLinks(p)}catch(err){byId.status.textContent="读取失败"}}
-async function loadLinks(p){try{var r=await fetch("/api/links?path="+encodeURIComponent(p));var j=await r.json();if(!j.ok){byId.links.innerHTML="";byId.links.style.display="none";return}var html="";if(j.out.length)html+='<div class="grp">出链 '+j.out.length+"</div>"+j.out.map(function(l){if(!l.path)return '<div class="lk broken">'+esc(l.raw)+"（断链）</div>";if(l.kind==="file")return '<div class="lk file">'+esc(l.raw)+"（附件）</div>";return '<div class="lk" data-p="'+esc(l.path)+'">'+esc(l.raw)+"</div>"}).join("");if(j.back.length)html+='<div class="grp">反链 '+j.back.length+"</div>"+j.back.map(function(b){return '<div class="lk" data-p="'+esc(b)+'">'+esc(b)+"</div>"}).join("");byId.links.innerHTML=html||'<div class="grp">没有 wikilink</div>';byId.links.style.display="block"}catch(err){}}
+async function loadLinks(p){try{var r=await fetch("/api/links?path="+encodeURIComponent(p));var j=await r.json();if(!j.ok){byId.links.innerHTML="";setLinksOpen(false);setLinkCount(0,0);return}var html="";if(j.out.length)html+='<div class="grp">出链 '+j.out.length+"</div>"+j.out.map(function(l){if(!l.path)return '<div class="lk broken">'+esc(l.raw)+"（断链）</div>";if(l.kind==="file")return '<div class="lk file">'+esc(l.raw)+"（附件）</div>";return '<div class="lk" data-p="'+esc(l.path)+'">'+esc(l.raw)+"</div>"}).join("");if(j.back.length)html+='<div class="grp">反链 '+j.back.length+"</div>"+j.back.map(function(b){return '<div class="lk" data-p="'+esc(b)+'">'+esc(b)+"</div>"}).join("");byId.links.innerHTML=html||'<div class="grp">没有 wikilink</div>';setLinkCount(j.out.length,j.back.length);byId.links.style.display=linksOpen?"block":"none"}catch(err){}}
+function setLinkCount(out,back){if(byId.linkcount)byId.linkcount.textContent=out+"/"+back;if(byId.linkstoggle)byId.linkstoggle.title="出链 "+out+" · 反链 "+back+"（点击显示/隐藏）"}
+function setLinksOpen(open){linksOpen=!!open;if(byId.links)byId.links.style.display=linksOpen?"block":"none";if(byId.linkstoggle)byId.linkstoggle.setAttribute("aria-expanded",linksOpen?"true":"false")}
+if(byId.linkstoggle)byId.linkstoggle.addEventListener("click",function(){setLinksOpen(!linksOpen)});
 byId.links.addEventListener("click",function(e){var el=e.target.closest(".lk[data-p]");if(el)openNote(el.getAttribute("data-p"))});
 async function loadHistory(){
   byId.histsel.innerHTML="";byId.histmsg.textContent="读取历史…";

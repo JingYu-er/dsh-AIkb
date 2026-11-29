@@ -24,6 +24,8 @@ test('the page script parses and every byId key it uses is registered', () => {
   const used = new Set([...code.matchAll(/byId\.([A-Za-z0-9_-]+)/g)].map((m) => m[1]));
   const missing = [...used].filter((id) => !registered.has(id));
   assert.deepEqual(missing, [], 'byId keys used without being registered: ' + missing.join(', '));
+  assert.match(code, /setLinksOpen\(/, 'the link drawer needs a toggle');
+  assert.match(code, /linksOpen\?"block":"none"/, 'the link drawer must follow its open state instead of always showing');
 });
 
 test('every header tab has a click handler', () => {
@@ -41,7 +43,7 @@ test('the note workspace scripts load after the page script and parse', () => {
   assert.ok(inline >= 0, 'the page carries an inline script');
   assert.ok(renderer > inline, 'the renderer loads after the page script');
   assert.ok(controller > renderer, 'the note controller loads after the renderer');
-  for (const id of ['preview', 'nbody', 'modeSeg', 'expandall', 'collapseall', 'wc', 'wc2']) {
+  for (const id of ['preview', 'nbody', 'modeSeg', 'expandall', 'collapseall', 'wc', 'wc2', 'linkstoggle', 'linkcount']) {
     assert.ok(html.includes('id="' + id + '"'), 'missing workspace element ' + id);
   }
   const renderSource = readFileSync(join(root, 'scripts/note-render.js'), 'utf8');
@@ -54,6 +56,7 @@ test('the note workspace scripts load after the page script and parse', () => {
   assert.ok(controllerSource.includes('kb.lastNote'), 'the workspace must remember the last opened note');
   assert.match(controllerSource, /if \(byId\.tree\.innerHTML !== html\)/, 'the observed tree renderer must no-op when its markup is unchanged');
   assert.match(html, /#bar\{display:none/, 'the note action bar must stay hidden');
+  assert.match(html, /#links\{display:none/, 'the link drawer must start hidden');
   assert.ok(controllerSource.includes('AUTOSAVE_MS'), 'the note controller must autosave');
   assert.ok(controllerSource.includes('scheduleSave'), 'autosave must be scheduled from edits');
 });
