@@ -239,7 +239,7 @@
     if (editing) return;
     var src = (byId.editor && byId.editor.value) || '';
     lastBlocks = splitBlocks(src);
-    var scroll = byId.pwrap ? byId.pwrap.scrollTop : 0;
+    var scroll = byId.preview ? byId.preview.scrollTop : 0;
     if (!lastBlocks.length) {
       byId.preview.innerHTML = '<div class="live-empty">这篇笔记还没有内容。点一下这里开始写，或从左侧换一篇。</div>';
     } else {
@@ -251,7 +251,7 @@
       }
       byId.preview.innerHTML = parts.join('');
     }
-    if (byId.pwrap) byId.pwrap.scrollTop = scroll;
+    if (byId.preview) byId.preview.scrollTop = scroll;
     updateStats();
   }
 
@@ -435,7 +435,7 @@
       byId.status.textContent = '';
       setDirty(false);
       applyMode(noteMode);
-      if (byId.pwrap) byId.pwrap.scrollTop = 0;
+      if (byId.preview) byId.preview.scrollTop = 0;
       try { localStorage.setItem('kb.lastNote', p); } catch (err) {}
       loadLinks(p);
     } catch (err) {

@@ -145,10 +145,10 @@ button{font-family:inherit}
 #editor{flex:1;width:100%;min-height:0;border:0;outline:none;resize:none;background:transparent;color:#d4d4d9;padding:20px 24px 8px;font:13.5px/1.75 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2}
 #editor::placeholder{color:#5f5f66}
 .editor-foot{flex:none;display:flex;justify-content:space-between;gap:10px;padding:6px 24px 9px;color:#606067;font-size:10.5px;border-top:1px solid #222225;white-space:nowrap}
-#pwrap{flex:1;min-width:0;overflow:auto;background:var(--bg);display:flex;flex-direction:column}
-#preview{flex:1;min-height:0;padding:24px 44px 64px;color:#d4d4d9;font:15px/1.8 -apple-system,"Segoe UI",system-ui,sans-serif}
+#pwrap{flex:1;min-width:0;overflow:hidden;background:var(--bg);display:flex;flex-direction:column}
+#preview{flex:1;min-height:0;overflow:auto;padding:24px 44px 64px;color:#d4d4d9;font:15px/1.8 -apple-system,"Segoe UI",system-ui,sans-serif}
 #pane[data-mode="live"] #ewrap{display:none}
-#pane[data-mode="live"] #pwrap{display:flex}
+#livefoot{flex:none}
 #pane[data-mode="source"] #pwrap{display:none}
 #pane[data-mode="source"] #ewrap{flex:1}
 
