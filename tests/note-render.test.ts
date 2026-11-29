@@ -89,6 +89,35 @@ test('tables pass renderer options to their cells', () => {
   assert.ok(html.includes('<k>x</k>'), 'math inside tables uses the configured renderer');
 });
 
+test('tables keep escaped pipes inside wikilink aliases', () => {
+  const R = renderer();
+  const md = [
+    '|    引脚     | 说明  | 范围                                                     | 单位  |',
+    '| :-------: | --- | ------------------------------------------------------ | :-: |',
+    '| $V_{in}$  | 输入  | -3~33                                                  |  V  |',
+    '| $V_{out}$ | 输出  | [[HOLTEK-HT71xx.pdf#page=5&selection=84,0,84,4\\|电气特性]] |     |',
+    '|   $GND$   | 地   |                                                        |     |',
+  ].join(NL);
+  const html = R.render(md);
+  assert.ok(html.includes('<table>'), 'the pipe in the alias must not break the table');
+  assert.equal((html.match(/<tr>/g) || []).length, 4, 'one header row and three body rows');
+  assert.equal((html.match(/<td/g) || []).length, 12, 'four columns in every body row');
+  assert.ok(
+    html.includes('data-wiki="HOLTEK-HT71xx.pdf" data-heading="page=5&amp;selection=84,0,84,4"'),
+    'the alias pipe is not part of the target or heading',
+  );
+  assert.ok(html.includes('title="电气特性"'), 'the alias is the label');
+  assert.equal(html.includes(String.fromCharCode(92)), false, 'the backslash escape is consumed');
+});
+
+test('tables accept a single-hyphen centered delimiter', () => {
+  const R = renderer();
+  const md = ['| 名称 | 值 |', '| :---: | :-: |', '| a | 1 |'].join(NL);
+  const html = R.render(md);
+  assert.ok(html.includes('<table>'), ':-: is a valid delimiter cell');
+  assert.equal((html.match(/<td/g) || []).length, 2, 'both columns keep their cells');
+});
+
 test('raw HTML and javascript URLs are neutralized', () => {
   const R = renderer();
   const md = '<script>alert(1)</script> [x](javascript:alert(1)) [[x" onmouseover="alert(1)]] <img src=x onerror=alert(1)>';

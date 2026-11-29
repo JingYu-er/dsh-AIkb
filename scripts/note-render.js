@@ -250,9 +250,46 @@
 
   function splitRow(line) {
     var raw = String(line).trim();
-    if (raw.charAt(0) === '|') raw = raw.slice(1);
-    if (raw.charAt(raw.length - 1) === '|') raw = raw.slice(0, -1);
-    return raw.split('|').map(function (cell) { return cell.trim(); });
+    var cells = [];
+    var cell = '';
+    var inCode = false;
+    var codeTicks = 0;
+    var BS = String.fromCharCode(92);
+    var TICK = String.fromCharCode(96);
+    for (var i = 0; i < raw.length; i++) {
+      var ch = raw.charAt(i);
+      if (ch === BS && !inCode) {
+        var next = raw.charAt(i + 1);
+        if (next === '|') { cell += '|'; i++; continue; }
+        if (next === BS) { cell += BS; i++; continue; }
+        if (next === TICK) { cell += BS + TICK; i++; continue; }
+        cell += ch;
+        continue;
+      }
+      if (ch === TICK) {
+        var run = 1;
+        while (raw.charAt(i + run) === TICK) run++;
+        cell += raw.substr(i, run);
+        if (inCode) {
+          if (run === codeTicks) { inCode = false; codeTicks = 0; }
+        } else {
+          inCode = true;
+          codeTicks = run;
+        }
+        i += run - 1;
+        continue;
+      }
+      if (ch === '|' && !inCode) {
+        cells.push(cell.trim());
+        cell = '';
+        continue;
+      }
+      cell += ch;
+    }
+    cells.push(cell.trim());
+    if (cells.length && cells[0] === '') cells.shift();
+    if (cells.length && cells[cells.length - 1] === '') cells.pop();
+    return cells;
   }
 
   function renderTable(lines, start, opts) {
@@ -285,7 +322,7 @@
   function isTableStart(lines, i) {
     if (i + 1 >= lines.length || lines[i].indexOf('|') < 0) return false;
     var sep = lines[i + 1].trim();
-    if (!/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(sep)) return false;
+    if (!/^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?$/.test(sep)) return false;
     return splitRow(lines[i]).length === splitRow(sep).length;
   }
 
