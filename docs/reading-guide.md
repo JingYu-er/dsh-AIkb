@@ -6,16 +6,16 @@
 | --- | --- | --- |
 | 版本 | `0.1.2` | `package.json` |
 | 工具 | 21 | `src/tools/*.tool.ts` |
-| 测试文件 | 49 | `tests/*.test.ts` |
+| 测试文件 | 50 | `tests/*.test.ts` |
 | 套件 | 27 | `npm test` |
-| 通过 / 失败 | 406 / 0 | `npm test` |
+| 通过 / 失败 | 415 / 0 | `npm test` |
 | 客户端 | 425 行 | `client/kb-panel.js` |
 | 宿主 HTTP 路由 | 0 | `src/`（面板走 iframe `:7341`） |
-| 独立 UI server 路由 | 38 | `scripts/kb-ui.mjs` |
-| npm 包文件 | 402 | `npm pack --dry-run` |
-| npm 包压缩 | 534,161 B（约 521.6 KiB） | `npm run test:size` |
-| npm 包解包 | 2,282,782 B（约 2.18 MiB） | `npm run test:size` |
-| 仓库跟踪文件 | 180 | `git ls-files` |
+| 独立 UI server 路由 | 41 | `scripts/kb-ui.mjs`（唯一 pathname） |
+| npm 包文件 | 404 | `npm pack --dry-run` |
+| npm 包压缩 | 548,424 B（约 535.6 KiB） | `npm run test:size` |
+| npm 包解包 | 2,331,809 B（约 2.22 MiB） | `npm run test:size` |
+| 仓库跟踪文件 | 183 | `git ls-files` |
 | `dist/` 占用 | 2,752 KiB | `du -sk dist` |
 
 包体上限由 [`scripts/pack-size.mjs`](../scripts/pack-size.mjs) 检查：压缩 ≤ 1,500,000 B、解包 ≤ 5,000,000 B、文件数 ≤ 600。

@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
+
+const NL = String.fromCharCode(10);
+const source = readFileSync(join(process.cwd(), 'scripts/note-render.js'), 'utf8');
+
+function renderer(): any {
+  const sandbox: any = { window: {} };
+  runInNewContext(source, sandbox);
+  return sandbox.window.KbNoteRender;
+}
+
+test('frontmatter, tables, tasks and callouts render as structured HTML', () => {
+  const R = renderer();
+  const md = [
+    '---',
+    'title: 排版自检',
+    'tags: [markdown, "视觉 验收"]',
+    '---',
+    '# 一级标题',
+    '',
+    '| 能力 | 状态 |',
+    '| :--- | ---: |',
+    '| 公式 | 完成 |',
+    '',
+    '- [x] 已完成',
+    '- [ ] 未完成',
+    '',
+    '> [!warning] 注意',
+    '> callout',
+  ].join(NL);
+  const html = R.render(md);
+  assert.ok(html.includes('class="props"'), 'frontmatter becomes a property card');
+  assert.ok(html.includes('class="prop-chip">markdown'), 'inline tags become chips');
+  assert.ok(html.includes('视觉 验收'), 'quoted tag values stay intact');
+  assert.ok(html.includes('<h1>一级标题</h1>'), 'headings render');
+  assert.ok(html.includes('style="text-align:right"'), 'table alignment renders');
+  assert.ok(html.includes('type="checkbox" disabled checked'), 'checked tasks render');
+  assert.ok(html.includes('class="callout warning"'), 'callouts render');
+});
+
+test('inline syntax, math fallback, wikilinks and local assets render', () => {
+  const R = renderer();
+  const md = '行内 $E=mc^2$ 与 [[目标|别名]]、![[pixel.svg]] 和 #标签' + NL + NL + '$$' + NL + 'x^2' + NL + '$$';
+  const html = R.render(md, {
+    assetUrl: (name: string) => '/api/asset?name=' + name,
+    math: () => '',
+  });
+  assert.ok(html.includes('class="math-src"'), 'inline math falls back to TeX source');
+  assert.ok(html.includes('class="mathblock"'), 'display math gets its own block');
+  assert.ok(html.includes('data-wiki="目标"'), 'wikilinks keep their target');
+  assert.ok(html.includes('alt="pixel.svg"'), 'embeds keep their label');
+  assert.ok(html.includes('src="/api/asset?name=pixel.svg"'), 'embeds ask the server for the asset');
+  assert.ok(html.includes('class="tag">#标签'), 'hashtags render as tags');
+});
+
+test('Obsidian image sizes and relative Markdown images use the asset route', () => {
+  const R = renderer();
+  const md = '![[pixel.svg|280]]' + NL + NL + '![[pixel.svg|280x120]]' + NL + NL + '![](../img/a.png)' + NL + NL + '![](https://example.test/b.png)';
+  const html = R.render(md, {
+    assetUrl: (name: string) => '/api/asset?name=' + name,
+  });
+  assert.ok(html.includes('style="width:280px"'), 'a numeric label becomes an image width');
+  assert.ok(html.includes('style="width:280px;height:120px"'), 'WxH labels set both dimensions');
+  assert.ok(!html.includes('embed-cap'), 'a size label is a dimension, not a caption');
+  assert.ok(html.includes('src="/api/asset?name=../img/a.png"'), 'relative Markdown images go through the asset route');
+  assert.ok(html.includes('src="https://example.test/b.png"'), 'absolute Markdown images are left alone');
+});
+
+test('a custom math renderer receives inline and display mode', () => {
+  const R = renderer();
+  const html = R.render('$x$', {
+    math: (tex: string, display: boolean) => '<katex data-d="' + (display ? '1' : '0') + '">' + tex + '</katex>',
+  });
+  assert.ok(html.includes('<katex data-d="0">x</katex>'));
+});
+
+test('tables pass renderer options to their cells', () => {
+  const R = renderer();
+  const md = ['| a | b |', '| --- | --- |', '| [[目标]] | $x$ |'].join(NL);
+  const html = R.render(md, {
+    assetUrl: () => '',
+    math: (tex: string) => '<k>' + tex + '</k>',
+  });
+  assert.ok(html.includes('data-wiki="目标"'), 'wikilinks inside tables keep their target');
+  assert.ok(html.includes('<k>x</k>'), 'math inside tables uses the configured renderer');
+});
+
+test('raw HTML and javascript URLs are neutralized', () => {
+  const R = renderer();
+  const md = '<script>alert(1)</script> [x](javascript:alert(1)) [[x" onmouseover="alert(1)]] <img src=x onerror=alert(1)>';
+  const html = R.render(md);
+  assert.equal(html.includes('<script>'), false);
+  assert.equal(html.includes('javascript:'), false);
+  assert.equal(html.includes('<img'), false);
+  assert.equal(html.includes('onmouseover="'), false);
+  assert.ok(html.includes('&lt;script&gt;'));
+});
+
+test('labels and URLs keep exactly one layer of escaping', () => {
+  const R = renderer();
+  const md = '[[R&D]] [A & B](https://example.test/?a=1&b=2) $a & b$';
+  const html = R.render(md, { math: (tex: string) => '<k>' + tex + '</k>' });
+  assert.ok(html.includes('data-wiki="R&amp;D"'));
+  assert.ok(html.includes('>R&amp;D</a>'));
+  assert.ok(html.includes('href="https://example.test/?a=1&amp;b=2"'));
+  assert.ok(html.includes('>A &amp; B</a>'));
+  assert.ok(html.includes('<k>a & b</k>'));
+});
+
+test('frontmatter inline lists and nested lists parse', () => {
+  const R = renderer();
+  const split = R.splitFrontmatter(['---', 'tags: [a, "b c"]', '---', 'body'].join(NL));
+  assert.equal(JSON.stringify(split.data[0].value), JSON.stringify(['a', 'b c']));
+  assert.equal(split.body, 'body');
+  const html = R.render('- a' + NL + '  - b');
+  assert.ok(html.includes('<li>a<ul><li>b</li></ul></li>'));
+});

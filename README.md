@@ -14,7 +14,7 @@ auditor — never the engineer who reads the textbook for you.
 ## Status
 
 The read path, the compile loop and the global layer (map, facts, memory) are
-implemented and tested (406 unit tests):
+implemented and tested (415 unit tests):
 
 | Tool | Purpose |
 | --- | --- |
@@ -44,6 +44,19 @@ Writes are off by default and, when enabled, are confined to `inbox/`, `.wiki/`,
 the generated `index.md`/`log.md`, and the `promoteDir` you configure for
 `kb_promote` plus the notes `kb_link_apply` edits after a diff. Nothing else in
 the vault is modified; `.obsidian/` is never touched.
+
+## Note workspace
+
+The panel's **笔记** tab is a small Obsidian-style workspace, not a textarea. The
+left tree collapses by folder with an amber selection; the right side switches
+between **编辑** (source), **分栏** (source + live preview) and **阅读** (rendered
+page). Split mode re-renders 160 ms after you stop typing, and the divider is
+draggable. Rendering covers frontmatter as a property card, headings, lists and
+tasks, tables, callouts, code blocks with a copy button, wikilinks, tags, local
+attachments and formulas. KaTeX loads from jsDelivr on first use; when it cannot
+load, the TeX source stays visible instead of an empty box. Images use
+`/api/asset` relative to the open note and never escape the vault. Saves keep the
+mtime conflict check and per-note history; Ctrl/Cmd+S saves from any mode.
 
 ## Requirements
 

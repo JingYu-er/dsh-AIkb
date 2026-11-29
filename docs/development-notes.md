@@ -30,6 +30,34 @@
 
 ---
 
+## 2026-11-29 — 表格里的 wikilink 让整篇预览空白
+
+**现象.** 笔记里只要出现带 wikilink 的表格，右侧预览就只剩属性卡，正文整段不出现；浏览器控制台报 `ReferenceError: opts is not defined`。
+
+**根因.** `scripts/note-render.js` 的 `renderTable(lines, start)` 没有接收 `opts`，但单元格渲染调用 `renderInline(cell, opts)`。纯文本表格不会碰到这个分支，一旦单元格里有 `[[目标]]` 或 `$公式$`，`opts` 就在函数作用域外被引用。
+
+**修复.** 签名改为 `renderTable(lines, start, opts)`，调用处传 `renderTable(lines, i, opts)`。
+
+**验证.** `tests/note-render.test.ts` 的「tables pass renderer options to their cells」用带 `assetUrl` 和自定义 `math` 的表格断言 wikilink 与公式都能渲染；定向 13 tests 全过。
+
+**防线.** 表格测试显式传入非空 `opts`，只修表面输出、不修参数传递会立刻抛错。
+
+---
+
+## 2026-11-29 — 行内链接、公式和标签被二次转义
+
+**现象.** `[[R&D]]` 在预览里显示成 `R&amp;D`；`[A & B](https://example.test/?a=1&b=2)` 的文本和 href 都被多编码一层；公式里的 `&` 交给 KaTeX 前已经变成 `&amp;`。
+
+**根因.** `renderInline()` 先对整段 Markdown 调 `esc()`，再在已转义的字符串上切 token；`wikiLink`、`embed`、Markdown 链接/图片、裸 URL 和行内公式又各自调 `esc()`/`attr()`。第一层转义没有被还原，于是 `&` 被编码两次。
+
+**修复.** 新增 `unesc()` 解码 `&lt; &gt; &quot; &#39; &amp;`，每个 token 的 target/label/heading/href/src/tex 先 `unesc` 再输出；属性值仍由 `attr()` 编码，文本仍由 `esc()` 编码，保持一层转义。
+
+**验证.** `tests/note-render.test.ts` 新增「labels and URLs keep exactly one layer of escaping」，对 `R&D`、含 `&` 的 URL 和公式逐一断言；浏览器 7344 实测 `data-wiki="R&amp;D"`、文本 `R&D`、href 原样。
+
+**防线.** 转义测试覆盖 wiki、Markdown 链接、图片、裸 URL 和公式五条路径；任何一条再引入一次 `esc` 都会多出 `&amp;amp;`。
+
+---
+
 ## 2026-11-29 — 矛盾页签没有绑定点击
 
 **现象.** 点顶部「矛盾」没有任何反应，页面停在笔记列表；其他四个页签正常。

@@ -33,6 +33,25 @@ test('every header tab has a click handler', () => {
   }
 });
 
+test('the note workspace scripts load after the page script and parse', () => {
+  const html = readFileSync(join(root, 'scripts/kb-ui.html'), 'utf8');
+  const inline = html.indexOf('<script>');
+  const renderer = html.indexOf('<script src="/note-render.js"></script>');
+  const controller = html.indexOf('<script src="/kb-ui-note.js"></script>');
+  assert.ok(inline >= 0, 'the page carries an inline script');
+  assert.ok(renderer > inline, 'the renderer loads after the page script');
+  assert.ok(controller > renderer, 'the note controller loads after the renderer');
+  for (const id of ['preview', 'nbody', 'nsplit', 'modeSeg', 'expandall', 'collapseall', 'wc']) {
+    assert.ok(html.includes('id="' + id + '"'), 'missing workspace element ' + id);
+  }
+  const renderSource = readFileSync(join(root, 'scripts/note-render.js'), 'utf8');
+  const controllerSource = readFileSync(join(root, 'scripts/kb-ui-note.js'), 'utf8');
+  assert.doesNotThrow(() => new Script(renderSource), 'the renderer must be valid JS');
+  assert.doesNotThrow(() => new Script(controllerSource), 'the note controller must be valid JS');
+  assert.ok(renderSource.includes('KbNoteRender'), 'the renderer must expose its API');
+  assert.ok(controllerSource.includes('/api/asset'), 'the controller must resolve local assets');
+});
+
 test('the client panel loads and renders without a browser', async () => {
   const captured: { factory?: (require: (id: string) => unknown) => any } = {};
   const sandbox: Record<string, unknown> = {
@@ -162,6 +181,7 @@ writeFileSync(join(vault, 'a.md'), '# A' + NL + '[[c.pdf]] and [[missing.md]]' +
 writeFileSync(join(vault, 'c.md'), '# C' + NL);
 writeFileSync(join(vault, 'c.pdf'), 'pdf');
 writeFileSync(join(vault, 'sub', 'b.md'), '# B' + NL);
+writeFileSync(join(vault, 'pixel.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>');
 writeFileSync(join(vault, 'inbox', 'd1.md'), '# draft' + NL);
 writeFileSync(join(vault, 'inbox', '_compiled', 'c1.md'), '# compiled' + NL);
 
@@ -189,6 +209,19 @@ test('server routes: notes, note, links, save and drafts', async () => {
   assert.equal(note.ok, true);
   assert.match(note.text, /\[\[c\.pdf\]\]/);
   assert.equal(typeof note.mtime, 'number');
+
+  const script = await fetch(base + '/note-render.js');
+  assert.equal(script.status, 200);
+  assert.match(script.headers.get('content-type') ?? '', /javascript/u);
+  assert.ok((await script.text()).includes('KbNoteRender'));
+
+  const asset = await fetch(base + '/api/asset?from=sub%2Fb.md&name=pixel.svg');
+  assert.equal(asset.status, 200);
+  assert.equal(asset.headers.get('content-type'), 'image/svg+xml');
+  assert.match(await asset.text(), /svg/u);
+
+  const traversal = await fetch(base + '/api/asset?from=a.md&name=' + encodeURIComponent('../outside.svg'));
+  assert.equal(traversal.status, 404);
 
   const links: any = await get('/api/links?path=a.md');
   assert.equal(links.ok, true);

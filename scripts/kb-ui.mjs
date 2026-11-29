@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const distUrl = (rel) => new URL('../dist/' + rel, import.meta.url).href;
@@ -230,6 +230,16 @@ let PROMOTE_DIR = process.env.KB_PROMOTE_DIR ?? '';
 const PORT = Number(process.env.KB_UI_PORT ?? 7341);
 const pageFile = fileURLToPath(new URL('./kb-ui.html', import.meta.url));
 const page = () => readFileSync(pageFile, 'utf8');
+/** The note workspace is split into two plain browser scripts so HTML stays readable. */
+const UI_SCRIPTS = new Map([
+  ['/note-render.js', fileURLToPath(new URL('./note-render.js', import.meta.url))],
+  ['/kb-ui-note.js', fileURLToPath(new URL('./kb-ui-note.js', import.meta.url))],
+]);
+const ASSET_TYPES = new Map([
+  ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'], ['.webp', 'image/webp'], ['.svg', 'image/svg+xml'],
+  ['.avif', 'image/avif'], ['.bmp', 'image/bmp'],
+]);
 
 /**
  * One workspace, one vault: the nearest .dsh-aikb.json above the open file (or the workspace
@@ -788,6 +798,8 @@ const createUiServer = () => createServer(async (req, res) => {
   const send = (code, type, body) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' }); res.end(body); };
   try {
     if (url.pathname === '/') return send(200, 'text/html; charset=utf-8', page());
+    const script = UI_SCRIPTS.get(url.pathname);
+    if (script !== undefined) return send(200, 'text/javascript; charset=utf-8', readFileSync(script, 'utf8'));
     if (url.pathname === '/api/maintenance' && req.method === 'GET') {
       return send(200, 'application/json', JSON.stringify(maintenanceView()));
     }
@@ -1453,6 +1465,24 @@ const createUiServer = () => createServer(async (req, res) => {
         text: full !== undefined && existsSync(full) ? readFileSync(full, 'utf8') : undefined,
         mtime: full !== undefined && existsSync(full) ? statSync(full).mtimeMs : undefined,
       }));
+    }
+    if (url.pathname === '/api/asset' && req.method === 'GET') {
+      const vault = vaultFor(url.searchParams.get('address') || '');
+      const from = url.searchParams.get('from') || '';
+      const name = url.searchParams.get('name') || '';
+      const base = notePath(vault, from);
+      const roots = base === undefined ? [resolve(vault)] : [dirname(base), resolve(vault)];
+      let found;
+      for (const root of roots) {
+        const full = resolve(root, name);
+        const inside = relative(resolve(vault), full);
+        if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) continue;
+        if (existsSync(full) && statSync(full).isFile()) { found = full; break; }
+      }
+      if (found === undefined) return send(404, 'text/plain', 'asset not found');
+      const type = ASSET_TYPES.get(extname(found).toLowerCase()) ?? 'application/octet-stream';
+      res.writeHead(200, { 'content-type': type, 'cache-control': 'max-age=300' });
+      return res.end(readFileSync(found));
     }
     if (url.pathname === '/api/note') {
       const vault = vaultFor(url.searchParams.get('address') || '');
