@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { NodeNotesFs } from '../src/adapters/fs/notes-fs.js';
 import { appendLog, logLine, sanitiseLogField } from '../src/application/kb-log.js';
 import { isOrphanEligible, normaliseLinkTarget, runIndex, scanVault } from '../src/application/kb-index.js';
+import { createKbIndexTool } from '../src/tools/kb-index.tool.js';
 
 async function makeVault(files: Record<string, string>): Promise<string> {
   const root = await mkdtemp(path.join(tmpdir(), 'dsh-aikb-index-'));
@@ -87,6 +88,29 @@ test('runIndex previews without writing, then writes index.md and one log line',
 
     const rescan = await scanVault(fs, root);
     assert.equal(rescan.stats.notes, 6, 'index.md and log.md are generated and must not enter the catalog');
+  } finally {
+    await cleanup(root);
+  }
+});
+
+test('kb_index refuses write:true when writes are disabled instead of returning an empty preview', async () => {
+  const root = await makeVault(FILES);
+  try {
+    const tool = createKbIndexTool({ resolveRoot: () => root, allowWrites: () => false });
+
+    const preview = await tool.execute({ write: false }, {});
+    assert.equal(preview.ok, true);
+    assert.equal(preview.stats.notes, 6, 'write:false must still scan the vault');
+
+    const refused = await tool.execute({ write: true }, {});
+    assert.equal(refused.ok, false);
+    assert.equal(refused.error?.code, 'kb.writes-disabled');
+    assert.equal(refused.stats.notes, 0);
+
+    const rendered = tool.output.render({ write: true }, refused).map((block) => block.text).join('\n');
+    assert.match(rendered, /index failed \[kb\.writes-disabled\]/);
+    assert.match(rendered, /writes are disabled/);
+    assert.match(rendered, /enable writes in the KB settings page/);
   } finally {
     await cleanup(root);
   }

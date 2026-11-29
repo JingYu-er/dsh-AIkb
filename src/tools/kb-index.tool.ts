@@ -16,6 +16,8 @@ export interface KbIndexDeps {
   readonly allowWrites: () => boolean;
 }
 
+type IndexReportWithError = IndexReport & { readonly error?: { readonly code: string; readonly message: string } };
+
 const LINE_FEED = String.fromCharCode(10);
 const PREVIEW_LINES = 24;
 
@@ -50,7 +52,17 @@ const OUTPUT_SCHEMA: SchemaNode = {
   },
 };
 
-function renderReport(report: IndexReport): string {
+function renderReport(report: IndexReportWithError): string {
+  if (report.error !== undefined) {
+    const lines = [
+      'index failed [' + report.error.code + ']: ' + report.error.message,
+      '  vault: ' + report.vaultRoot,
+    ];
+    if (report.error.code === 'kb.writes-disabled') {
+      lines.push('  hint: enable writes in the KB settings page, or call kb_index without write:true to preview.');
+    }
+    return lines.join(LINE_FEED);
+  }
   const stats = report.stats;
   const byType = Object.entries(stats.byType).map(([type, count]) => type + ' ' + count).join(' · ');
   const lines = [
@@ -65,13 +77,13 @@ function renderReport(report: IndexReport): string {
   return lines.join(LINE_FEED);
 }
 
-function failedReport(vaultRoot: string, error: unknown): IndexReport & { error: { code: string; message: string } } {
+function failedReport(vaultRoot: string, error: unknown): IndexReportWithError {
   const message = error instanceof Error ? error.message : String(error);
   const code = error instanceof Error && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
     ? (error as { code: string }).code
     : 'index.failed';
   return {
-    ok: true,
+    ok: false,
     vaultRoot,
     written: false,
     index: 'index.md',
@@ -84,7 +96,7 @@ function failedReport(vaultRoot: string, error: unknown): IndexReport & { error:
 }
 
 export function createKbIndexTool(deps: KbIndexDeps) {
-  return defineTool<KbIndexArgs, IndexReport>({
+  return defineTool<KbIndexArgs, IndexReportWithError>({
     name: 'kb_index',
     description:
       'Build the deterministic vault catalog: scan every markdown note (skipping dot dirs, node_modules and inbox/_compiled), parse frontmatter type/title/tags/status and [[wikilinks]], count inbound/outbound links, and render index.md grouped by type with per-type stats, recent changes, orphan pages and untyped notes. write:false (default) returns a preview; write:true writes index.md and appends one log.md line.',

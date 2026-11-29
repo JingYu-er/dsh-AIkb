@@ -57,7 +57,7 @@ export interface ScanResult {
 }
 
 export interface IndexReport {
-  readonly ok: true;
+  readonly ok: boolean;
   readonly vaultRoot: string;
   readonly written: boolean;
   readonly index: string;
