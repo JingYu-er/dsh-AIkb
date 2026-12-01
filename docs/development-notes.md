@@ -14,6 +14,248 @@
 - **同一个问题第二次出现时，先翻旧条目**，在旧条目下补一行「复发」，并说明上次的防线为什么没挡住。
 - 可以保留死路：试过但放弃的方案写一句「试过 X，失败因为 Y」，避免下一个人再走。
 
+## 2026-12-01 快速拖动右栏：边缘先跟不上，随后像冻住
+
+**症状.** 慢拖正常；快拖时边缘落后于指针，积压一会儿后完全不动，看起来像拖拽被打断。
+
+**根因.** 每个 `pointermove` 都直接 `applyDockWidth(...)`。写一次宽度的代价不是改一个数字，而是让整段 transcript 按新宽度重新排版；快速拖动时指针采样率远高于排版能力，写入逐次排队、越排越长，于是先「跟不上」，积压到一秒左右就像冻住。上一版把宽度移出 React 只解决了「每帧重渲染」，没有解决「每个采样都重排版」。
+
+**修法.** `client/kb-panel.js` 的 `startDrag`：`onMove` 只更新 `latest`，再用 `if (!frame) frame = nextFrame(flush)` 预约一帧；`flush` 每帧最多写一次节点，被它超越的采样直接丢弃；`endDrag` 再补写一次，保证松手位置精确。`nextFrame`/`dropFrame` 优先 `requestAnimationFrame`，退回 `setTimeout(..., 16)`，测试用的假环境没有 rAF 也能跑。
+
+**防线.** `tests/ui.test.ts` 断言源码含 `typeof window.requestAnimationFrame === 'function'` 与 `if (!frame) frame = nextFrame(flush);`。
+
+**复发提示.** 高频指针事件的正确形状是「合并到帧」，不是「更快地写」。先问这一写要付多少排版代价，再决定多久写一次。
+
+## 2026-12-01 在窗口外松手后，右栏拖拽死住
+
+**症状.** 拖动到窗口外松开再回来，宽度停在最后位置，光标一直是 col-resize，点别处也不恢复，直到下一次拖拽。
+
+**根因.** 拖拽依赖 document 上的 `mousemove`/`mouseup`。松手发生在窗口之外时，`mouseup` 不会送到页面，监听器残留、收尾从未执行，拖拽名义上一直在进行。
+
+**修法.** `startDrag` 用 `handle.setPointerCapture(pointerId)` 把后续采样与释放收回到把手（包在 try/catch 里，失败只损失捕获）；`pointerup`、`pointercancel`、window `blur` 都走同一个 `endDrag`，`done` 守卫保证只收尾一次，收尾时释放捕获并复原 `userSelect`/`cursor`。同时把 `DOCK_MAX_WIDTH` 抬到 960、视口系数 0.7→0.8：原上限一次快拖就能撞到，撞顶也读作「卡住」。
+
+**防线.** `tests/ui.test.ts` 断言 `typeof handle.setPointerCapture === 'function'`、`'pointercancel'`、`var DOCK_MAX_WIDTH = 960;` 都在源码里。
+
+**复发提示.** 任何「按下—移动—松开」都要先问：如果松手时指针不在这元素上、甚至不在窗口里，谁来收尾？
+
+## 2026-12-01 右栏拖拽不跟手：每个 mousemove 都是一次全量重渲染
+
+**症状.** 宽度可拖之后，用户对比出「左边的特别丝滑，右边的不太丝滑」：边缘追不上指针，松手时还会跳一下。
+
+**根因.** 宽度只活在 React state 里。`onMove` 每次 `mousemove` 都 `setWidth(...)`，于是每移动一像素就重渲染整个 dock，而 `rows = messages.map(...)` 在渲染体内、没有记忆化——**每帧把全部答案重新解析一遍 markdown**。指针事件比帧密，渲染队列随之堆积，边缘只能落后。宿主左栏不是这样做的：宽度写在一个 CSS 变量上（`.mP3x-q_handle` + `[data-dragging]` 时 `transition:none`），拖拽期间只改那一个值，不经过 React。
+
+**修法.** `client/kb-panel.js`：宽度改用自定义属性 `--dsh-aikb-dock-width`（`applyDockWidth(node, value)` / `dockWidthCss(fallback)`），aside 的 `flex` 与 `width` 都读 `var(--dsh-aikb-dock-width, 360px)`；拖拽时 `onMove` 直接 `applyDockWidth(asideRef.current, latest)`，**不再 setState**；只有 mouseup 落一次 `setWidth` + `writeDockWidth`，把「用户停在哪」写成下一次渲染的起点与持久值；`React.useEffect([width])` 负责挂载、resize 夹取与拖拽结束时把属性写回节点。同时把 `rows` 用 `useMemo`（`[messages]`）记忆化——测试里的假 React 没有 `useMemo`，所以加了一个 `typeof React.useMemo === 'function' ? ... : factory()` 的兜底，渲染路径不会因此崩掉。
+
+**防线.** `tests/ui.test.ts` 断言源码含 `var DOCK_WIDTH_VAR = '--dsh-aikb-dock-width';`、`applyDockWidth(asideRef.current, latest)`、`var rows = useMemo(function () {`——分别锁住「宽度不走 React」「拖拽写的是节点」「列表不在每帧重建」；`doesNotMatch(/flex: '0 0 ' \+ DOCK_WIDTH/)` 仍然有效。
+
+**复发提示.** 拖拽卡顿几乎总是数据路径问题，不是「 throttling 不够」：先问**一次指针移动会触发多少次渲染、每次渲染做什么**。有 DOM 节点可写就别把高频值放进 state；React 只管低频的提交（开始、结束、持久化）。
+
+## 2026-12-01 右栏宽 360 写死：能渲染，但窄到读不了
+
+**症状.** markdown 与统一折叠生效后，用户贴来一张只有 65px 宽、889px 高的截图：一行只剩几个汉字，列表被压成竖条。随后提出要求「右侧边栏聊天框这里，能不能也像改成像左侧栏一样，可拖拽调整宽度」。
+
+**根因.** 宽度是常量而不是状态：`var DOCK_WIDTH = 360;` 同时写进 `flex: '0 0 360px'` 与 `width: 360`。`flex: 0 0` 不会缩，所以它既不能跟着窗口让，也没有任何给用户调的口子——阅读体验完全由这一个数字决定，而内容（表格、代码、长句）需要的宽度说的是另一回事。
+
+**修法.** `client/kb-panel.js` 加 `DOCK_MIN_WIDTH = 280` / `DOCK_MAX_WIDTH = 720` / `DOCK_WIDTH_KEY = 'dsh-aikb:dock-width'`；`clampDockWidth(value)` 把值夹在 `[280, min(720, 视口×0.7)]`（上界在**夹取时**读 `window.innerWidth`，不是加载时——宽屏存的宽度不能把窄屏撑破）；`useDockWidth()` 用 `React.useState(readDockWidth)` 持有宽度并在 `resize` 时重新夹取；`grab`（mousedown + document 上的 mousemove/mouseup）把 `startX - moveEvent.clientX` 加到起始宽度上——列挂在右侧，所以往左拖才是变宽；拖拽期间锁 `document.body.style.userSelect`，宽度只在 mouseup 写一次 localStorage（每次 mousemove 写是每像素一次同步存储）；双击把手复位 360。把手是 aside 左边缘 6px 的绝对定位条（`data-dsh-aikb-dock-grab`），拖拽时染成 `TOK.accent`。
+
+**防线.** `tests/ui.test.ts` 断言源码含 `function useDockWidth()`、`var DOCK_WIDTH_KEY = 'dsh-aikb:dock-width';`、`function clampDockWidth(value)`、`startX - moveEvent.clientX`、`'data-dsh-aikb-dock-grab': ''`，并用 `doesNotMatch(/flex: '0 0 ' \+ DOCK_WIDTH/)` 锁住「宽度不再是常量」。
+
+**复发提示.** 面板宽度一旦是常量，就等于把「多宽合适」这个决定永久钉在写代码那一刻。要固定就写死并加 `flexShrink: 0` 保证它不被压；要让用户决定就做成状态 + 夹取 + 持久化，三者缺一都会退化成「能拖一次，刷新就回去」。
+
+## 2026-12-01 右栏把答案当源码印出来：有文本，没有渲染器
+
+**症状.** 知识库右栏的回复里出现 `**加粗**`、`### 标题`、三反引号围栏的原文；同一段内容在左侧对话页是渲染好的标题、列表与代码块。用户的原话是「输出的markdown格式的文本不是预览模式的，能不能改成像对话中这样的预览」。
+
+**根因.** 渲染路径把 part 的正文直接当纯文本画：`React.createElement('div', null, part.text)` 加父级 `whiteSpace: 'pre-wrap'`。pre-wrap 会让换行与缩进都对，于是「排版没生效」看起来像「字体不对」，实际是根本没有 markdown 这一层。
+
+**修法.** `client/kb-panel.js` 加 `dockMarkdown(text)` + `dockInline(text)`：块级覆盖围栏代码 / `#`…`######` 标题 / `---` / 有序与无序列表 / `>` 引用 / 段落（段内换行保留 `<br>`）；行内覆盖 strong、code、链接、em。全部用 `React.createElement` 建节点，**不拼 HTML 字符串、不碰 innerHTML**——正文是模型输出，拼串就是给自己开一个注入面。没有引入依赖，约 100 行。
+
+**防线.** `tests/ui.test.ts` 断言源码含 `function dockMarkdown(text)`、`function dockInline(text)`、`React.createElement('pre'`，并用 `doesNotMatch(/innerHTML/)` 锁住「渲染不等于拼串」。
+
+**复发提示.** 同一份数据在宿主对话页与自绘列各画一次时，先问「哪一边有渲染器」而不是「样式哪边不同」。pre-wrap 是最容易冒充「已渲染」的写法：它把换行做对了，于是缺的那一层看不出来。
+
+## 2026-12-01 每一步工具调用各占一个折叠行：缺一个分组层
+
+**症状.** 一次带多个工具的回答里，思考与工具调用各自成为一条「思考 · …」「工具调用 · …」折叠条，一屏十几条横条；左侧对话页把同样内容收成一行「已完成，用时 X 秒 · 已调用工具并运行了代码」。用户的原话是「思考过程能不能也像图三对话中这样，再加一个统一的折叠」。
+
+**根因.** `rows` 按**单个 part** 渲染：`parts.map(...)` 里每个 `kind === 'reasoning'` / `'tool'` 都建一个 `DockFold`。part 之间没有聚合层，所以折叠粒度只能是「一次调用」，凑不出「一步」。
+
+**修法.** 新增 `dockBlocks(parts)`：把连续的 reasoning / tool 合成一个 `{ kind: 'steps', items }` 块，文本 part 成为 `{ kind: 'text' }`（文本是天然的分界）。`dockStepsLabel(items)` 生成 `'思考过程 · N 段'` 或 `'思考与工具调用 · N 步'`；一个 steps 块渲染**一个** `DockFold`，展开后每项带「思考 · <headline>」/「工具调用 · <name>」子标题。`DockFold` 增加 `items`，仍默认收起、仍保留 `data-dsh-aikb-fold`。用户自己的消息不走这条路径（仍是纯文本）。
+
+**防线.** `tests/ui.test.ts` 断言 `function dockBlocks(parts)`、`function dockStepsLabel(items)`、`label: dockStepsLabel(block.items)`；原有的 `part.kind === 'reasoning'` / `'tool'` 断言继续成立，保证分组没有把两种 part 搞混。
+
+**复发提示.** 折叠粒度是产品决定，不是数据形状决定的：宿主按「一步」聚合（思考＋它引发的调用），按 part 渲染就只能得到「一次调用」一条。照抄宿主外观前，先数一下它一屏显示几条。
+
+## 2026-12-01 发一条消息，整个会话打不开了：message 少了 role
+
+**症状** 在知识库右栏发一句「测试」，回到对话页点「停止生成」，重启 DSH 后主对话历史加载失败：
+`stored session "session-…" is corrupt: … failed validation: Error: session event at seq 76914 message must have role "user"（gateway/internal）`。
+
+**根因** 宿主把每一轮的用户消息作为 `user/message` 事件写进会话日志，校验器对这类事件读的是 **`event.data.role` 本身**：
+
+```js
+const MESSAGE_ROLE_BY_TYPE = { "user/message": "user", "assistant/message": "assistant", … };
+const message = type === "user/message" ? record : record?.["message"];
+if (message["role"] !== expectedRole) throw new Error(`${subject} message must have role "${expectedRole}"`);
+```
+
+我们发的是 `{ content, source: { kind: 'user' } }` —— 少了 `role: 'user'`。实时回合里宿主会补全它，所以当场看不出问题；但「停止生成」会重写这条事件的 surface 记录，重写用的是原始 data，于是缺 role 的版本落盘。下次启动整份日志逐条校验，一条不合规就拒绝整个会话（不是丢一条消息，是历史全打不开）。
+
+**修法** `src/index.ts`：`ChatMessage` 类型补 `role: 'user'`；`promptFor` 的 send 改成 `{ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }`。
+
+**防线** `tests/ui.test.ts` 断言宿主半的发送载荷匹配 `role: 'user', content: \[`。另外扫过 `~/.dsh/sessions` 下全部 101 个会话日志：只有这一个出现过缺 role 的 `user/message`。
+
+**复发提示** 走宿主 API 发消息时，事件日志里的字段就是契约：只写自己渲染需要的字段，日志就会在下次启动时判自己不合法。核对基准是宿主自己的 `createUserMessage` 产物（`role` + `content` + `source.kind` + `id`），而不是「发出去看起来正常」。
+
+## 2026-12-01 右栏把宿主的系统注入画成了用户气泡
+
+**症状.** 右栏对话列里出现一整屏 `<system-reminder>…` 的长文，样式与用户自己发的消息一样（截图见 2026-12-01 的对话记录）。同一时刻真实用户消息「测试」反而被这些长文挤到很远。
+
+**根因.** 宿主把自己的注入也写成 `user/message`：会话提醒用 `source.kind = 'runtime-context'`、批处理规则用 `'dsh-ops:batching-guidance'`、时钟用 `'time-context'`。转录按 `source.kind` 决定画不画气泡（`temp/asar/chat.js:11964`：只有 `"user"` 是人类气泡，其余折叠成 context 行），而 `projectEvents` 对 `user/message` 照单全收 —— 我们比宿主宽松，于是把上下文当成了人话。
+
+**修法.** `src/application/chat-api.ts` 的 `projectEvents` 加 `isInjected(data)`：`source.kind` 存在且不等于 `'user'` 就 `continue`。**没有 `source` 的消息保留**——那是宿主开始打标签之前的旧消息，现有 tail 测试也依赖它被当作人类消息。
+
+**防线.** `tests/chat-api.test.ts` 的「the host's own injections are not the reader's words」：四条消息分别是 `user` / `runtime-context` / `dsh-ops:batching-guidance` / 无 source，断言投影后只剩第 1、4 条。
+
+**复发提示.** 凡是「某种消息不该出现」的问题，先看宿主**分类字段**（这里是 `source.kind`）而不是消息类型：同一 `type` 下不同 `source` 的语义可能完全相反。过滤时给「字段缺失」一个明确的默认值，否则老日志会被一起过滤掉。
+
+## 2026-12-01 右栏发出去的消息在对话里看不见：source kind 不是 user
+
+**症状.** 从右栏知识库对话列发送「测试」，接口 200、会话日志里也有这条 user 消息，但回到对话页只看到「已停止」「已调用工具并运行了代码」，看不到「测试」气泡。用户的原话是「虽然发出去了，但是我看不到我发的测试二字」。
+
+**根因.** 宿主按 `source.kind` 给输入消息分类（`temp/asar/chat.js` 的 input-message 分支）：`kind === 'user'` 才生成 `{ kind: 'user', messageId, seq, time, content }` 的转录条目，其余 kind 一律折叠成 **context 行**（`contextMessage(...)`，并在 `:11999` 用 `state.kind === 'user' || 'steering'` 判断是否当人类气泡）。插件发的是 `{ kind: 'dsh-aikb-chat', form: 'message' }`，于是消息进了日志、回合也跑了，转录里却什么都不画——看起来像没发出去。`form` 只对 context 行有意义（`KNOWN_FORMS`: instructions/catalog/snapshot/notice/relay/recall），`kind: 'user'` 时不需要。
+
+**修法.** `src/index.ts` 的 `promptFor` 改成 `source: { kind: 'user' }`（与 `dsh-better-sidebar` lib/index.js:7475 的 `createUserMessage({ content, source: { kind: 'user' } })` 一致），`ChatMessage` 的 `form` 变成可选。
+
+**防线.** `tests/ui.test.ts` 读 `src/index.ts` 断言 `source: { kind: 'user' }` 存在；新增测试必须同时覆盖「接口 200」与「转录可见」两件事，否则这类静默丢失会再次通过验证。
+
+**复发提示.** 凡是「宿主没画出来」的问题，先看宿主**分类函数**用哪个字段决定是否展示，而不是先怀疑数据没到。数据到了但没画出来，说明我们给宿主的是一个它认得但不当人类消息的 kind。
+
+## 2026-12-01 右栏对话发不出去、也不同步：宿主服务只从子上下文绑了一次，静默没绑上
+
+**症状.** 右栏列能显示，但输入「测试」点发送，红字是 `That conversation is not open in this window right now: switch to it once, then send again.`，历史也不跟随当前会话。用户的原话是「我发送不了内容，而且貌似没和当前会话同步」。
+
+**根因.** 宿主半解析服务的方式错了，两处叠加：
+1. `sessions` 只绑了一次，而且绑在拿不到 `inject` 的上下文上：`bindSessions(target)` 的调用点是 `install(child)`，那个 `child` 来自 `anyCtx.inject(['webServer'], …)`，它**自身没有 `inject` 方法**，函数第一行就 return —— 于是 `sessions` 永远是 `undefined`，`/events` 只能报 unbound。
+2. `agents` 用属性式读法 `(ctx as { agents }).agents`：cordis 的服务要 `ctx.get('agents')`（`dsh-better-sidebar` 全程就是 `ctx.get("agents")`），属性上根本没有 —— `promptFor` 恒 miss，`/send` 只能报 503。
+两处 miss 又都被压成同一句「那个会话没打开」，于是「服务没解析到」被 UI 伪装成了「会话没在窗口里」。
+
+**修法.**
+- `serviceOf('sessions' | 'agents')`：先 `ctx.get(name)`（官方读法），再读属性兜底，结果缓存在本地 `services`。
+- `bindServices(anyCtx)` 在**根 ctx** 上调用一次——根 ctx 一定带 `inject`——再在 `install(child)` 里调一次；`inject(['sessions','agents'], child => rememberServices(child))` 只作为补充来源。
+- `idCandidates(sessionId)`：同一个窗口的会话 id 有裸 uuid 与 `session-<uuid>` 两种写法，两种都试；DOM 读到的排第一。
+- miss 不再返回 `undefined`，而是 `ChatApiMiss { miss }`，路由把原因原样写进 503 的 `message`，`logBoot(bootRoot, 'chat-miss', id)` 记下试过的 id。
+- 客户端：发送成功后立刻重拉一次日志（`useChatLog(sessionId, version)` + `bumpVersion`），不让输入框清空后到下一个 tick 之间空着；发送失败把会话 id 附在红字后面，两种失败一眼可分。
+
+**防线.** `tests/chat-api.test.ts` 断言 miss 会带出原因（`no agents service`、`No live conversation matches`）；`tests/ui.test.ts` 断言 `function useChatLog\(sessionId, version\)`、`bumpVersion(function (count) { return count + 1; })`、失败文案含会话 id，并直接读 `src/index.ts` 断言 `bindServices(anyCtx)` 与 `logBoot(bootRoot, 'chat-miss'`。
+
+**复发提示.** 上一轮的防线只断言了 slot 注册与 `closest('[data-conversation-session]')`，挡不住「服务拿不到」这类静默 miss。凡是「A 没拿到 → UI 说 B 不存在」的分支，都必须把 A 的缺失单独写成一条原因。
+
+## 2026-12-01 对话列把整页撑起来：`height: 100%` 在内容高度的父级上等于 `auto`
+
+**症状.** 右栏对话出现后，它的高度不等于知识库的可视高度；滚动条长在整页上，往下翻的时候整个知识库跟着滚，列自己的滚动条从不出现。用户的原话是「聊天框的高度应该和原本的知识库的高度一样，滚动条在右边栏内，而不是全局滚动条」。
+
+**根因.** 宿主给视图的那层槽位是**内容高度**的（`height` 为 auto），所以视图根上的 `height: '100%'` 解析成 auto：列里的消息越多，根就越高，滚动跑到文档上。百分比高度只在「父级有确定高度」时有意义，而这里没有——上一版正是用百分比表达的，所以它既没报错也没生效。
+
+**修法.** 改成量出来的高度：
+- `useShellHeight(shellRef)` 从自己的节点往上找**真正滚动的那一层**（最近的、computed `overflow-y` 为 `auto`/`scroll` 的祖先；都没有就用视口高度减去本节点的 `getBoundingClientRect().top`），把视图根钉成该像素高度，并在挂载期间给它设 `overflow: 'hidden'`（没有滚动祖先时给 `documentElement` 设），卸载时全部还原。
+- 用 `ResizeObserver`（无则退回 `window.resize`）跟随窗口尺寸；`minHeight: 260` 只在还没量到高度时兜底。
+- `KbChatDock` 显式 `height: '100%'`、`minHeight: 0`，日志区 `overflow-y: 'auto'` + `overscroll-behavior: contain`，页面列也 `height: '100%'` + `overflow: 'hidden'`，所以滚轮和滚动条都留在这 360px 列里。
+
+**防线.** `tests/ui.test.ts` 断言源码含 `function useShellHeight(shellRef)`、`host.style.overflow = 'hidden'`、`ResizeObserver`、`overscrollBehavior: 'contain'`，并断言高度兜底写成 `minHeight: shellHeight > 0 ? 0 : 260`——「有百分比高度」这种写法本身就不再被允许。
+## 2026-12-01 右栏对话一直没出现：视图拿不到会话 id，宿主 pane 也拿不到会话
+
+**症状.** 输入条已经按预期藏掉、页面正常显示，但右侧始终没有对话栏。没有报错、没有空面板，页面上什么都没多出来。用户的原话是「右边还没有加上去对话框侧边栏，要代码工作台那样的有侧边栏聊天框」。
+
+**根因（两层，缺一层都解释不了为什么是「完全没有」）.**
+1. **视图根本没有会话 id**：宿主 `conversation.view` 的 props 只有 `{inspectCall, viewRequest, openView, completeViewRequest}`（conversation.js:20705-20712）。上一版 `KbView(props)` 里 `useChatDock(ctx, props && props.sessionId)` 的第一行就是 `if (!sessionId) return undefined;`，于是官方 `openResource` **一次都没有被调用**——静默失败，最容易被当成「API 没生效」。
+2. **就算调用了，pane 里也画不出对话**：`sidebar.right.pane.tab` 的正文 props 是 `{entryKey, hookContext}`（SidebarRight.tsx:220），`hookContext` 只有 `{tabId, shortcuts, title, fullscreen, active, signal, actions, useStore, useTabNavigation}`——没有 `sessionId`、没有 `useTabInfo`/`useResource`/`SessionProvider`，而 `sidebar.chat.conversation` 这个槽名在 asar 里根本不存在。上一版 `KbChatTab` 因此恒走 `if (!SessionProvider || typeof renderSlot !== 'function') return null;`。
+
+**试过但放弃的路.** 用 `sidebarRight.openResource` + 自建 `dshaikbchat` tab type + resource provider（`sessions.retain`）把宿主对话搬进 pane。失败因为 pane body 拿不到会话，宿主也没有公开「把某个会话的对话渲染成组件」的入口：`app.asar` 是 209MB 单文件、无 `.d.ts`、无 unpacked 目录，形态上就没有这个导出。
+
+**修法.** 对话改成**视图自己的右栏列**（`KbChatDock`，360px，可收起），数据自取：
+- 会话 id 从挂载点往上找 `closest('[data-conversation-session]')`（宿主把 id 挂在对话根上，conversation.js:20603），首帧属性可能晚一提交，所以 400ms 后重试一次。
+- 历史走本插件新路由 `GET /api/v1/aikb/chat/events?sessionId=…`：宿主半用 `ctx.sessions.get(id).snapshotEvents()`，就是对话页正在渲染的那条 live 日志；只投影 `user/message`（data 本身是 message）与 `assistant/message`（在 `data.message`）两类，丢掉工具调用与增量事件，只留尾部 80 条、单条截断 4000 字。
+- 发送复用 `POST /api/v1/aikb/chat/send` → `agent.followup(...)`，与 composer 同一条路径。于是两侧读写的是同一段历史，不是两份。
+- 轮询 1200ms；失败的轮询保留屏幕上已有消息、只显示错误，不清空列。
+- 同时删掉 tab type、resource provider、`sidebarRight` 依赖，`inject` 从 `['slots','sidebarRight']` 收敛为 `['slots']`。
+
+**防线.** `tests/ui.test.ts` 断言：`inject` 恰为 `['slots']`；注册的槽名只有 `conversation.view` 与 `settings.section`；`effects` 为空；源码含 `function KbChatDock(props)`、`'data-dsh-aikb-dock': ''`、`closest('[data-conversation-session]')`、`var CHAT_POLL_MS = 1200;`、`chatPost('/send'`，且不含 `sidebarRight`、`sidebar.right.pane.tab`、`useChatDock`、`KbChatTab`、`registerChat`。`tests/chat-api.test.ts` 断言 `/events` 只接受 GET、坏 sessionId 回 400、只投影两类消息、只留尾部 80 条，以及**读不到日志时回 503 `kb.chat.unbound` 而不是空历史**——空列与读不到在界面上长得一模一样，必须由服务端区分。`tests/_probe-panel.mjs` 仍会打印本轮 BUILD 标签，用来确认装的到底是哪一版客户端。
+
+---
+
+---
+## 2026-12-01 知识库页底部始终有宿主输入框：它是每个视图共用的单槽
+
+**症状.** 要求是「知识库页不要下面的输入框，对话显示在右侧」。第一版改完，输入条还在；第二版改完更糟：知识库视图**整片空白**（只有一片底色），宿主输入条也还留着。
+
+**根因（两个，互不相干，必须分开记）.**
+1. 输入条不是视图的一部分：`ConversationContent` 在 `scrollBody` 里固定渲染 `[Views(), composerSeat]`，`composerSeat` 带 `data-composer-seat`（conversation.js:20592）。所以**同一会话的每个视图下面都有同一条输入条**，宿主没有按视图开关它的接口；它又是单槽（`conversation.composer.bar`），按名字注册就等于抢所有权——顶栏 View 全消失，这条前面记过两次。
+2. 空白不是样式问题，是**布局链条断了**：第一版为了给 `:has()` 一个抓手，在视图根与页面之间又插了一层 `flex: '1 1 0'` 的 div。宿主给视图根的那份高度没有再传下去，页面高度塌成 0——看起来与「页面根本没挂载」完全一样；而 `:has()` 那条规则即使命中，也救不回一个零高度的盒子。
+
+**修法.** 
+1. 藏输入条改成**顺着自己的节点往上找**：`node.closest('[data-conversation-content]')` → `querySelector('[data-composer-seat]')`，拿到宿主那一个节点后直接 `seat.style.display = 'none'`，组件卸载时把原值写回。不依赖 `:has()` 支持、不依赖样式表能否活过宿主 CSP、也不依赖属性名在某个宿主版本里叫什么；查找从本页的节点出发，所以别的视图的输入条碰不到。
+2. 布局回到**单层根**：`KbSurface` 只渲染一个 div（`display:flex; flex-direction:column; flex:'1 1 auto'; minHeight:260; height:'100%'`），页面直接在它下面。`minHeight: 260` 是兜底：上面链条再怎么塌，页面也在屏幕上、可诊断，而不是一片看不出原因的空白。
+3. 右栏对话改成 `useChatDock` **单向打开**：`sidebarRight.openResource` 返回 `void`（sbr-service.ts:242、:379），拿不到可关闭的句柄，所以只开、不假装能收（`closeTab` 收的是宿主发出去的 tabId，按 address 关不掉）。打开失败只 `console.warn`，不影响页面。
+
+**防线.** `tests/ui.test.ts` 断言源码含 `'data-dsh-aikb-shell': ''`、`SEAT_HOST_SELECTOR = '[data-conversation-content]'`、`seat.style.display = 'none'`、卸载还原的那一行 `return function () { seat.style.display = before; };`、`minHeight: 260`、`pane.openResource(chatAddress(sessionId), { kind: CHAT_KIND, revealIfOpened: true })`，且不含 `data-dsh-aikb-band` 与 `data-composer-seat': ''`（只隐藏，不接管节点本身）。
+
+**复发（同日，根因见上一条）.** 本条修法 3 的 `useChatDock(ctx, sessionId)` 从未执行：视图 props 里没有 sessionId，函数第一行就 return 了。而当时的防线照样通过——它断言源码里**写了** `pane.openResource(chatAddress(sessionId), …)`，这只能证明调用写在文件里，不能证明运行时会走到。教训：源码断言挡的是「被改回去」，挡不住「从未走到」。所以新方案在会话 id 还没拿到时，列里显示「正在定位当前会话…」而不是留白，并把轮询失败显示在列上——把静默失败变成一个看得见的状态。
+
+**顺带修的测试脚手架.** `tests/ui.test.ts` 的假 React 原先用一个全局 `states` 数组，所有组件共用同一串 index——视图里增减一个 hook 就会把设置页的 `draft` 换成别的组件的值，报 `Cannot read properties of undefined (reading 'map')`。现在按组件身份分桶（`hookStates` / `effectSlots` 以组件函数为 key，渲染前后保存与恢复 cursor），与 React 的 hook 表一致。
+
+---
+
+## 2026-12-01 知识库视图又消失：注册 conversation.content 抢走了宿主的槽位所有权
+
+**症状.** 为了把知识库页和对话左右并排，视图里先 `renderFactorySlot('conversation.content', …)` 抛 `SlotOwnershipError: recursive render of factory 'conversation.content'`；改成自己 `registerFactory({name: 'conversation.content', …})` 加 `useFactorySlot('kbSplit', NO_BODY)` 之后不再抛错，但**顶栏 View 条里的「知识库」整个没了**——和之前接管 `conversation.composer.bar` 时一模一样的症状。
+
+**根因.** 一个槽名只能由**一个**父 entry 的 `children` 表声明。`conversation.content` 本来就是 ui-conversation 那条 entry 声明的工厂：插件再 `registerFactory` 一个同名条目，等于把所有权从 ui-conversation 手里抢走，那条 entry 激活失败（`registerFactory` 抛错也不报给视图，只是让宿主那半静默 pending），于是它下面所有视图——包括插件自己的 `conversation.view`——一起从 View 条消失。递归守卫只是这个错误的**表层**：它拦的是「视图里再渲染同名工厂」，真正不能碰的是**这个名字本身**。
+
+**修法.** 撤回 `registerFactory`、撤回 `inject('conversation.content')`、撤回视图里的 `renderFactorySlot`，视图恢复成「只注册 `conversation.view` + `settings.section`」；并排改回右栏停靠：右下角药丸（`data-dsh-aikb-band`）用 `sidebarRight.openResource` 打开本插件自己的 `dshaikbchat` 标签类型，收起时 `closeTab`。**内嵌宿主对话这条路在同进程里不可行**：想并排就必须声明宿主的槽名，声明了就丢视图。要并排只能像 dsh-chat-split 那样走 `shell.overlay` 帧级浮层，而不是动 `conversation.content`。
+
+**防线.** `tests/ui.test.ts` 三条源码断言：不含 `registerFactory(`、不含 `inject('conversation.content'`、不含 `renderFactorySlot(`；`exports.inject` 断言为 `['slots','sidebarRight']`；注册名恰为 `['sidebar.right.pane.tab','conversation.view','settings.section']`；除 view / settings 外只允许 `sidebar.right.pane.tab` 这一个本插件自己的槽名。**同类问题第二次出现**（第一次是 `conversation.composer.bar`），旧防线只断言了「不碰 composer 链」，没有断言「不碰任何宿主槽名」，这次补上。
+
+---
+
+## 2026-12-01 知识库页接管宿主输入条，结果对话页多出一条空槽、知识库视图时有时无
+
+**症状.** 按「知识库页不要输入框」的要求，给 `conversation.composer.bar` 注册了一个渲染 `null` 的组件（id `dsh-aikb-input`）。此后：对话页输入框下面多出一条约 68 px 的空白；知识库页的输入框仍在；再过一次重启，顶部 View 栏里的「知识库」干脆没了。
+
+**根因.** 宿主的输入条是**每个视图都会渲染**的单槽：`ConversationContent` 把 `renderSlot('conversation.composer.bar')` 放进所有视图共用的 `scrollBody`，没有按视图区分的条件。所以「只在知识库视图里隐藏」在单槽层面无法表达，注册即全局生效。同时，插件在 desktop profile 里是以**动态 cordis 包**装载的，`guard.ts` 会给它每一次非 chain 槽注册分配一个全局唯一的影子优先级（「Later registrations sort first」），插件的注册因此进入同一本槽位账本，跟宿主视图的可见性排序混在一起——多一条注册就可能改变顶栏显示哪些视图。
+
+**修法.** 撤回 `conversation.composer.bar` 注册，知识库视图不再碰任何宿主视图共有槽位；页面只在右下角留一个浮动按钮（`data-dsh-aikb-band`），点开把本会话对话停靠到右侧（`sidebarRight.openResource`），再点一次收起并关掉本轮打开的标签（`dropChatTab`，只关自己开的那一个）。另外两处防御：`apply()` 先取 `slots`，`registerChat` 包在 try/catch 里，任何聊天半途失败都不会连带丢视图；设置页（`settings.section` 在设置窗口与会话标签里都会被渲染）用 `hideWhenOffscreen()` 在所在面板不可见时移出屏幕。
+
+**防线.** `tests/ui.test.ts` 断言注册名恰为 `['sidebar.right.pane.tab','conversation.view','settings.section']`、源码不含 `conversation.composer.bar`、含浮动按钮定位与 `hideWhenOffscreen`；新增「聊天半途抛错仍要注册视图」用例（fake `effect` 一律抛出）。
+
+**试过无效.** 想靠 `slots.spec(name).kind` 判断是否 chain 槽来避开优先级分配：宿主对未知槽返回 undefined，而 composer.bar 的 spec 在插件注册时可能尚未声明，判定不可靠。想直接读 app.asar 里的 slots 核心实现：它在 `dsh-client-ui-renderer` 的 `src/client/scoped-slots.tsx`（不是单独的 slots 包），asar 只能由宿主进程读成员。
+
+## 2026-12-01 知识库页整体消失，顶栏没有「知识库」
+
+**症状.** 重启后对话页的输入框恢复了，但顶部 View 栏里找不到「知识库」，整个视图都没了。
+
+**根因.** `apply()` 里先调用 `registerChat(ctx)`，它会同步读取 `ctx.resources` / `ctx.sidebarRightTabs`。`exports.inject` 只声明了 `slots`，这两个服务在 apply 时可能尚未装载：property access 抛 `MISSING_SERVICE`，apply 中断，后面的 `conversation.view` 与 `settings.section` 都没注册——症状与「视图整块消失」完全吻合。宿主侧的 chat 路由与工具都正常（`POST /api/v1/aikb/chat/send` 返回 503 而不是 404，说明 host 半跑的是新代码）。
+
+**修法.** 每个 chat 半注册前先检查服务是否存在，缺哪半就丢哪半，不再影响视图注册。判定不能靠裸属性读取：宿主对未在 `inject` 声明的服务名**直接抛错误**（`dsh-cordis-host-runner` 的 `sandboxContext`：`service "<name>" is not injected. Declare it: inject: [...]`），一次 `!ctx.sidebarRightTabs` 就足以让 apply 中断。改为 `service(ctx, name)`：优先 `ctx.get(name)`（宿主明说这是「答案而非抛错」的查询入口），回退裸读，外层 try/catch 兜底。
+
+**防线.** `tests/ui.test.ts` 新增用例：给一个只有 `slots`、没有聊天服务的 ctx 调 `apply`，且 `resources` / `sidebarRightTabs` 的 getter 一读就抛，断言 `conversation.view` 仍然被注册。
+
+**复发（同日，重启后仍无视图）.** 客户端半已改成只走 `ctx.get`、`inject` 收敛为 `['slots','sidebarRight']`，探针（`tests/_probe-panel.mjs` 用真实客户端文件 + 伪造 `__ModuleLoader__`）证明源文件会注册 `conversation.view`；host 半的 `POST /api/v1/aikb/chat/send` 返回 503（不是 404），说明 host 在跑。因此嫌疑转到「客户端 bundle 有没有被装进这一版 web 图」。已排除：`package.json` 的 `dsh.client` 形态（与官方 `dsh-client-ui-commands` 一致）、`dsh.profile.bundles` 列表（`dsh-aikb` 在列）、asar 内部过滤分支（成员不能直接读，`temp/asar` 里也没有 client-modules 本体）。下一步靠启动追踪日志 `[dsh-aikb] aikb-client 2026-12-01b loaded`（`client/kb-panel.js` 顶部）判定客户端半是否执行。
+
+---
+
+## 2026-12-01 知识库页接管了对话页的输入框
+
+**症状.** 打开「知识库」视图后一切正常；切回普通对话页，底部输入框消失，用户无法继续对话。
+
+**根因.** 为了在知识库页隐藏宿主的聊天框，面板往链槽 `conversation.composer` 注册了一个 `select` 恒为真的条目。链槽的条目按 **owner（会话）** 生效而不是按视图生效：只要会话里挂载着知识库视图，这个 select 就对该会话的所有视图成立，对话页的输入框同样被替换掉。
+
+**修法.** 不再触碰 composer 链：知识库页自带一行输入框，提交走插件路由 `POST /api/v1/aikb/chat/send`，宿主侧用 `ctx.agents.get(sessionId).followup(...)` 投递到同一会话；回复流用 `sidebarRightTabs` + `sidebar.right.pane.tab` 开在右栏。
+
+**防线.** `tests/ui.test.ts` 断言面板源码不含 `inject('conversation.composer'`，且注册列表里没有 `conversation.composer`；`tests/chat-api.test.ts` 锁定路由的 200/400/404/405/409/413/503 各分支。
+
+**试过但不行.** `ctx.subagent.sendMessage` 只对子代理树成员放行（非树成员抛 UNAUTHORIZED），插件不能拿它投递；composer 链也无法「只对某个 view 生效」。
+
 ---
 
 ## 速查：反复出现的七种模式

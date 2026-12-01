@@ -35,6 +35,17 @@ test('every header tab has a click handler', () => {
   }
 });
 
+test('draft, link and review tabs replace the file tree with their own left rail', () => {
+  const html = readFileSync(join(root, 'scripts/kb-ui.html'), 'utf8');
+  assert.match(html, /id="sideSplit"/);
+  assert.match(html, /var ownRail=which==="drafts"\|\|which==="links"\|\|which==="review"/);
+  assert.match(html, /byId\.side\.style\.display=ownRail\?"none":"flex"/);
+  assert.match(html, /byId\.sideSplit\.style\.display=ownRail\?"none":""/);
+  assert.match(html, /#plinks #ptext\{flex:0 0 288px/);
+  assert.match(html, /#plinks #pside\{width:auto;flex:1/);
+  assert.match(html, /selectPNote\(current\)/);
+});
+
 test('the note workspace scripts load after the page script and parse', () => {
   const html = readFileSync(join(root, 'scripts/kb-ui.html'), 'utf8');
   const inline = html.indexOf('<script>');
@@ -80,33 +91,57 @@ test('the client panel loads and renders without a browser', async () => {
   runInNewContext(readFileSync(join(root, 'client/kb-panel.js'), 'utf8'), sandbox);
   assert.equal(typeof captured.factory, 'function', 'the client bundle must register a factory');
 
-  const states: unknown[] = [];
-  const effectSlots: { deps?: readonly unknown[] }[] = [];
+  // Hooks are kept per component, the way React keeps them: one flat array shared by every
+  // component makes each new hook in one component shift the state of the next, which turns an
+  // unrelated render into a stray value instead of a browser-only bug.
+  const hookStates = new Map<any, unknown[]>();
+  const effectSlots = new Map<any, { deps?: readonly unknown[] }[]>();
+  let owner: any = null;
   let cursor = 0;
   let pendingEffects: (() => void | (() => void))[] = [];
+
+  const slotsOf = (): unknown[] => {
+    let slots = hookStates.get(owner);
+    if (!slots) { slots = []; hookStates.set(owner, slots); }
+    return slots;
+  };
+  const effectSlotsOf = (): { deps?: readonly unknown[] }[] => {
+    let slots = effectSlots.get(owner);
+    if (!slots) { slots = []; effectSlots.set(owner, slots); }
+    return slots;
+  };
 
   const escapeText = (value: string): string => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const escapeAttr = (value: string): string => escapeText(value).replace(/"/g, '&quot;');
 
   const fakeReact: any = {
     createElement: (type: any, props?: any, ...children: any[]) => ({ type, props: props || {}, children }),
+    createContext: (value: any) => ({ Provider: null, value }),
+    useRef(initial: any) {
+      const index = cursor++;
+      const slots = slotsOf();
+      if (!(index in slots)) slots[index] = { current: initial };
+      return slots[index];
+    },
     useState(initial: any) {
       const index = cursor++;
-      if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial;
+      const slots = slotsOf();
+      if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
       const set = (next: any) => {
-        const value = typeof next === 'function' ? next(states[index]) : next;
-        if (!Object.is(value, states[index])) states[index] = value;
+        const value = typeof next === 'function' ? next(slots[index]) : next;
+        if (!Object.is(value, slots[index])) slots[index] = value;
       };
-      return [states[index], set];
+      return [slots[index], set];
     },
     useEffect(effect: () => void | (() => void), deps?: readonly unknown[]) {
       const index = cursor++;
-      const previous = effectSlots[index];
+      const slots = effectSlotsOf();
+      const previous = slots[index];
       const changed = previous === undefined || deps === undefined || previous.deps === undefined
         || deps.length !== previous.deps.length
         || deps.some((value, i) => !Object.is(value, previous.deps?.[i]));
       if (changed) {
-        effectSlots[index] = { deps };
+        slots[index] = { deps };
         pendingEffects.push(effect);
       }
     },
@@ -116,7 +151,16 @@ test('the client panel loads and renders without a browser', async () => {
     if (node === null || node === undefined || node === false || node === true) return '';
     if (typeof node === 'string' || typeof node === 'number') return escapeText(String(node));
     if (Array.isArray(node)) return node.map(renderNode).join('');
-    if (typeof node.type === 'function') return renderNode(node.type(node.props));
+    if (typeof node.type === 'function') {
+      const previousOwner = owner;
+      const previousCursor = cursor;
+      owner = node.type;
+      cursor = 0;
+      const out = renderNode(node.type(node.props));
+      owner = previousOwner;
+      cursor = previousCursor;
+      return out;
+    }
     const attributes = Object.entries(node.props || {})
       .filter(([key, value]) => key !== 'children' && key !== 'style' && key !== 'key'
         && typeof value !== 'function'
@@ -168,38 +212,207 @@ test('the client panel loads and renders without a browser', async () => {
     throw new Error('unexpected require: ' + id);
   });
   assert.equal(mod.name, 'dsh-aikb');
-  assert.deepEqual(Array.from(mod.inject), ['slots']);
+  // No slot-owning service beyond 'slots': declaring 'conversation.content' here once let this
+  // plugin take a host slot name, ui-conversation stopped activating, and the View strip lost
+  // every view including this one. The sidebar service went with the host-pane chat: this page
+  // docks its own column, so it never opens a pane.
+  assert.deepEqual(Array.from(mod.inject), ['slots'], 'only services the plugin touches: every other read is rejected by the host');
 
   const registered: { meta: any; component: any }[] = [];
-  mod.apply({
+  const injected: string[] = [];
+  const effects: string[] = [];
+  const fakeServices: Record<string, unknown> = {
     slots: {
-      inject: (_name: string, callback: () => unknown) => callback(),
+      inject: (name: string, callback: () => unknown) => { injected.push(name); return callback(); },
       register: (meta: any, component: any) => { registered.push({ meta, component }); return meta; },
     },
+  };
+  mod.apply({
+    ...fakeServices,
+    // The host answers `ctx.get` for declared services and null for everything else; it must
+    // never be consulted through a bare property read, which throws for undeclared names.
+    get: (name: string) => fakeServices[name] ?? null,
+    effect: (callback: () => unknown, label: string) => { effects.push(label); return callback(); },
   });
-  assert.deepEqual(registered.map((entry) => entry.meta.name), ['main', 'sidebar.panellist', 'settings.section']);
-  assert.equal(registered[0]!.meta.key, 'dsh-aikb');
-  assert.equal(registered[1]!.meta.id, 'dsh-aikb');
-  assert.equal(registered[1]!.meta.order, 12);
-  assert.equal(registered[1]!.meta.label(), '知识库');
+  // The view owns exactly one host slot name — itself. Any other claim on a host slot makes the
+  // host's own entry for it ambiguous, and every view in the top strip goes with it.
+  assert.ok(!injected.includes('conversation.composer'), 'the knowledge view must not take the host composer');
+  assert.deepEqual(injected.filter((name) => name !== 'conversation.view' && name !== 'settings.section'), [],
+    'the plugin touches no host slot besides the two it owns');
+  assert.deepEqual(registered.map((entry) => entry.meta.name), ['conversation.view', 'settings.section']);
+  const view = registered.find((entry) => entry.meta.name === 'conversation.view')!;
+  assert.equal(view.meta.id, 'dsh-aikb');
+  assert.equal(view.meta.order, 40);
+  assert.equal(view.meta.label(), '知识库');
 
-  const icon = await renderWithHooks(registered[1]!.component);
-  assert.match(icon, /<svg/);
+  // A host that does not offer the sidebar-chat services must still get the knowledge view: the
+  // chat halves are optional, the view is not. Reading an undeclared service must also be safe —
+  // the host half throws on such a property read, which used to take apply() down with it.
+  // A host ctx that rejects every property read except the verbs must still get the view: the
+  // plugin may only reach chat services through ctx.get.
+  const hostileRegistered: any[] = [];
+  const hostile = new Proxy({} as any, {
+    get: (_target, prop) => {
+      if (prop === 'then') return undefined;
+      if (prop === 'get') return () => null;
+      if (prop === 'effect') return () => undefined;
+      if (prop === 'slots') {
+        return {
+          inject: (name: string, callback: () => unknown) => callback(),
+          register: (meta: any) => { hostileRegistered.push(meta); return meta; },
+        };
+      }
+      throw new Error('service "' + String(prop) + '" is not injected. Declare it: inject: [...] on your plugin');
+    },
+  });
+  mod.apply(hostile);
+  assert.deepEqual(hostileRegistered.map((meta: any) => meta.name).sort(), ['conversation.view', 'settings.section'],
+    'every undeclared service read throws on the host, so the view must be registered without touching one');
 
-  const page = await renderWithHooks(registered[0]!.component);
+  // The chat halves run before the view and may fail in any way at all: a broken one must never
+  // cost the knowledge view its place in the top strip.
+  const bareRegistered: any[] = [];
+  mod.apply({
+    slots: {
+      inject: (name: string, callback: () => unknown) => callback(),
+      register: (meta: any, component: any) => { bareRegistered.push({ meta, component }); return meta; },
+    },
+    get: () => null,
+    effect: () => { throw new Error('the chat half cannot claim its effect here'); },
+  });
+  assert.ok(
+    bareRegistered.some((entry) => entry.meta.name === 'conversation.view'),
+    'the view must be registered even when the chat halves throw',
+  );
+
+  const page = await renderWithHooks(view.component);
   assert.match(page, /<iframe/);
   assert.match(page, /http:\/\/127\.0\.0\.1:7341\//);
   assert.match(page, /title="dsh-AIkb"/);
   assert.match(page, /正在载入知识库/);
   assert.doesNotMatch(page, /在新页打开/, 'the host header must not be rendered');
+  const panelSource = readFileSync(join(root, 'client/kb-panel.js'), 'utf8');
+  assert.match(panelSource, /flex: '1 1 0', minHeight: 0, overflow: 'hidden'/, 'the view must fill the host slot without using its content as flex basis');
+  assert.match(panelSource, /display: 'block'/, 'the iframe must not add an inline baseline gap');
+  // The conversation is a column of this view, not a host pane: a pane is handed no session id,
+  // so a pane could only ever show the wrong history or an empty frame.
+  assert.match(panelSource, /function KbChatDock\(props\)/, 'the column is part of the page');
+  assert.match(panelSource, /'data-dsh-aikb-dock': ''/, 'the column marks itself for layout and for tests');
+  assert.match(panelSource, /function useSessionId\(shellRef\)/, 'the session is found from the tree the view was mounted into');
+  assert.match(panelSource, /node\.closest\('\[data-conversation-session\]'\)/, 'the host stamps the session id on the conversation root');
+  assert.match(panelSource, /var CHAT_POLL_MS = 1200;/, 'the column follows the session log on a tick instead of holding a stream');
+  assert.match(panelSource, /function chatUrl\(sessionId\)/, 'the transcript comes from this plugin\'s own host route');
+  assert.match(panelSource, /chatPost\('\/send'/, 'sending goes through the host route, which posts into the same session');
+  assert.doesNotMatch(panelSource, /useChatDock|KbChatTab|registerChat/, 'the host-pane chat is gone: nothing opens a pane or claims a tab type');
+  // The host's input bar is hidden by finding the seat through this page's own node, never taken:
+  // hiding by style keeps every slot name with its owner, and it needs neither :has() support nor a
+  // stylesheet that survives the host's CSP.
+  assert.match(panelSource, /'data-dsh-aikb-shell': ''/, 'the shell marks where this page is mounted');
+  assert.match(panelSource, /SEAT_HOST_SELECTOR = '\[data-conversation-content\]'/, 'the seat is found by walking up from this page, not by a document-wide selector');
+  assert.match(panelSource, /seat\.style\.display = 'none'/, 'the host input bar is hidden under this page');
+  assert.match(panelSource, /return function \(\) \{ seat\.style\.display = before; \};/, 'unmounting the page restores the host bar');
+  assert.match(panelSource, /minHeight: shellHeight > 0 \? 0 : 260/, 'the page keeps a height floor only until the slot height is known');
+  // A percentage height only means something under a fixed-height parent. The host's slot is
+  // content-sized, so the view measures that slot instead: otherwise the column grows the document
+  // and the page scrolls, which is exactly the bug this guard keeps out.
+  assert.match(panelSource, /function useShellHeight\(shellRef\)/, 'the view is as tall as the host slot, measured rather than inherited');
+  assert.match(panelSource, /host\.style\.overflow = 'hidden'/, 'the host slot must stop scrolling while this view owns it');
+  assert.match(panelSource, /ResizeObserver/, 'the pinned height follows a resized window');
+  assert.match(panelSource, /overscrollBehavior: 'contain'/, 'the wheel stays inside the column instead of dragging the page');
+  // A send is acknowledged before the host commits the turn; without an immediate pull the column
+  // looks stuck, and without the id in the failure a mismatched conversation looks like a closed one.
+  assert.match(panelSource, /function useChatLog\(sessionId, version\)/, 'the log can be pulled on demand, not only on the tick');
+  assert.match(panelSource, /bumpVersion\(function \(count\) \{ return count \+ 1; \}\)/, 'a cleared input pulls the log again at once');
+  assert.match(panelSource, /（会话 ' \+ sessionId \+ '）/, 'a failed send names the conversation it tried to reach');
+    // The input is the conversation's own draft, not a second box: the host's editor is hidden here,
+    // so the input service is the only channel that keeps both views on one draft.
+    assert.match(panelSource, /function useComposerMirror\(sessionId, draft, setDraft\)/, 'the page mirrors the host draft instead of owning a second one');
+    assert.match(panelSource, /conversation\.input\.for\(scoped\)/, 'the draft is reached through the conversation input service');
+    assert.match(panelSource, /input\.insertText\(text, \{ start: 0, end: snapshot\.draft\.length, draftRev: snapshot\.draftRev \}\)/, 'a write replaces the whole draft against the revision it read');
+    assert.match(panelSource, /if \(event\.isComposing \|\| event\.keyCode === 229\) return;/, 'Enter confirms an IME candidate instead of sending');
+    assert.match(panelSource, /'data-dsh-aikb-dock-input': ''/, 'the column carries its own field, since the host bar is hidden');
+    assert.match(panelSource, /clientCtx = ctx;/, 'the page keeps the context that reaches the services');
+    // A message the transcript never drew is a message that was not really sent: the host only
+    // classifies a user bubble when the source kind is `user`, and folds every other kind into a
+    // context row.
+    const chatHostSource = readFileSync(join(root, 'src/index.ts'), 'utf8');
+    assert.match(chatHostSource, /source: \{ kind: 'user' \}/, 'the host sends the message as a user message, so the transcript draws a bubble');
+    // A message without a role is a session the store refuses to reopen: validation reads `data.role`
+    // on the next start and rejects the whole log, so the payload has to be a complete message.
+    assert.match(chatHostSource, /role: 'user', content: \[/, 'the message carries its role, or the next start cannot read the session');
+    // Thinking and tool calls are the road, not the answer: each folds to one line and starts closed,
+    // the way the transcript above the column does it.
+    assert.match(panelSource, /function DockFold\(props\)/, 'a reasoning block and a tool call each fold into one line');
+    assert.match(panelSource, /var openState = React\.useState\(false\);/, 'a fold starts closed, so the answer stays readable');
+    assert.match(panelSource, /'data-dsh-aikb-fold': ''/, 'the fold marks itself for tests');
+    assert.match(panelSource, /part\.kind === 'reasoning'/, 'thinking is folded instead of printed as prose');
+    assert.match(panelSource, /part\.kind === 'tool'/, 'a tool call is folded under its own name');
+    // The answer above the column is markdown, so the answer inside it reads the same way: headings,
+    // lists and fenced code are drawn rather than printed, and no message text is ever turned into an
+    // HTML string on the way in.
+    assert.match(panelSource, /function dockMarkdown\(text\)/, 'the answer is rendered as markdown instead of source');
+    assert.match(panelSource, /function dockInline\(text\)/, 'inline code, bold and links are drawn rather than printed');
+    assert.match(panelSource, /React\.createElement\('pre'/, 'a fenced block stays verbatim in a pre block');
+    assert.doesNotMatch(panelSource, /innerHTML/, 'a rendered answer is never spliced in as markup');
+    // One closed row per step, the way the transcript folds its own: thinking and the calls made
+    // because of it share a fold instead of stacking one row per call.
+    assert.match(panelSource, /function dockBlocks\(parts\)/, 'reasoning and tool calls are grouped into one step');
+    assert.match(panelSource, /function dockStepsLabel\(items\)/, 'a step row counts what is inside without opening it');
+    assert.match(panelSource, /label: dockStepsLabel\(block\.items\)/, 'each run of thinking and calls renders as a single fold');
+    // The column is as wide as what is beside it needs. Its edge is dragged rather than fixed, so the
+    // width is state, the handle sits on the border, and the chosen width survives the view closing.
+    assert.match(panelSource, /function useDockWidth\(\)/, 'the column width is state, not a constant');
+    assert.match(panelSource, /var DOCK_WIDTH_KEY = 'dsh-aikb:dock-width';/, 'the chosen width is remembered under one key');
+    assert.match(panelSource, /function clampDockWidth\(value\)/, 'the width stays inside its bounds');
+    assert.match(panelSource, /startX - moveEvent\.clientX/, 'dragging left widens the column that hangs off the right');
+    assert.match(panelSource, /'data-dsh-aikb-dock-grab': ''/, 'the resize edge marks itself for tests');
+    assert.doesNotMatch(panelSource, /flex: '0 0 ' \+ DOCK_WIDTH/, 'the column no longer renders at a fixed width');
+    // Smoothness is a data-path question, not a frame-rate one: the host's column writes a custom
+    // property on one node while dragging, so nothing re-renders between pointer moves. This column does
+    // the same, and the transcript is memoised so a render that does happen stays cheap.
+    assert.match(panelSource, /var DOCK_WIDTH_VAR = '--dsh-aikb-dock-width';/, 'the live width is a custom property, not React style');
+    assert.match(panelSource, /applyDockWidth\(asideRef\.current, latest\)/, 'a drag writes the node instead of re-rendering per move');
+    assert.match(panelSource, /var rows = useMemo\(function \(\) \{/, 'the transcript is built once per change, not once per frame');
+    // A fast pull used to stall the column: one layout per pointer sample queued work faster than the
+    // transcript could lay itself out at the new width, so the column fell behind and then looked
+    // frozen; and a release outside the window sent no mouseup at all, leaving the drag live forever.
+    // Now the newest sample is painted once per frame and the pointer is captured for the drag.
+    assert.match(panelSource, /typeof window\.requestAnimationFrame === 'function'/, 'drag writes are paced by the frame, not by the pointer');
+    assert.match(panelSource, /if \(!frame\) frame = nextFrame\(flush\);/, 'overtaken samples are dropped instead of queued');
+    assert.match(panelSource, /typeof handle\.setPointerCapture === 'function'/, 'the drag keeps the pointer even when it leaves the window');
+    assert.match(panelSource, /'pointercancel'/, 'a cancelled pointer ends the drag the way a release does');
+    assert.match(panelSource, /var DOCK_MAX_WIDTH = 960;/, 'a pull can go wide enough that the ceiling is not read as a stall');
+  assert.doesNotMatch(panelSource, /data-composer-seat': ''/, 'the page must not claim the seat node itself');
+  assert.match(panelSource, /function hideWhenOffscreen\(\)/, 'a view hidden behind another tab must not draw its content off stage');
+  // The regression guard for "the View strip went blank": never declare a host slot name.
+  assert.doesNotMatch(panelSource, /registerFactory\(/, 'a factory entry would steal conversation.content from ui-conversation and blank the View strip');
+  assert.doesNotMatch(panelSource, /inject\('conversation\.content'/, 'conversation.content belongs to the host, not to this plugin');
+  assert.doesNotMatch(panelSource, /renderFactorySlot\(/, 'nothing here nests a host factory');
+  assert.ok(!/conversation\.composer\.bar/.test(panelSource), 'the host input bar belongs to the host: nothing here registers into it');
+  assert.ok(!/conversation\.composer\.bar/.test(panelSource), 'the host input bar stays the host\'s: the page docks a conversation instead of blanking a bar');
+  assert.ok(!/data-dsh-aikb-composer/.test(panelSource), 'the page must not carry a second text box inside the note view');
+  assert.doesNotMatch(panelSource, /sidebarRight|sidebar\.right\.pane\.tab/, 'the page never touches the host sidebar: its column is its own and every slot name stays with its owner');
+  assert.doesNotMatch(panelSource, /inject\('conversation\.composer'/, 'nothing may register into the composer chain');
+  assert.doesNotMatch(panelSource, /select: \(owner\)/, 'no slot may select itself into the composer chain');
+  // Two slot registrations and nothing else on the plugin fiber: there is no tab type or resource
+  // provider left to unregister, which is why unloading cannot leave a dangling pane behind.
+  assert.deepEqual(effects, [], 'the plugin owns nothing on the fiber beyond its two slot registrations');
+
+  // The host half resolves its registries through the root context. Binding them only from the child
+  // handed back by inject() is how both routes came to answer "not open" for an open conversation.
+  const hostSource = readFileSync(join(root, 'src/index.ts'), 'utf8');
+  assert.match(hostSource, /bindServices\(anyCtx\)/, 'the registries are bound from the root context, not only from a child that may not inject');
+  assert.match(hostSource, /logBoot\(bootRoot, 'chat-miss'/, 'a lookup that finds nothing records the id it tried');
+
+  const uiHtml = readFileSync(join(root, 'scripts/kb-ui.html'), 'utf8');
+  assert.match(uiHtml, /#preview,#pside,#ptext,#dview,#qrows\{scrollbar-width:none/, 'content panes must not reserve a visible scrollbar');
 
   timers.shift()!();
-  const retried = await renderWithHooks(registered[0]!.component);
+  const retried = await renderWithHooks(view.component);
   assert.match(retried, /http:\/\/127\.0\.0\.1:7341\/\?r=1/);
 
-  states.length = 0;
-  effectSlots.length = 0;
-  const settings = await renderWithHooks(registered[2]!.component);
+  const settingsEntry = registered.find((entry) => entry.meta.name === 'settings.section')!;
+  const settings = await renderWithHooks(settingsEntry.component);
   assert.match(settings, /知识库/);
   assert.match(settings, /允许写入/);
   assert.match(settings, /同时检索笔记/);

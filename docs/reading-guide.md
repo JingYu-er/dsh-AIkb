@@ -4,7 +4,7 @@
 
 | 指标 | 当前值 | 来源 |
 | --- | --- | --- |
-| 版本 | `0.1.4` | `package.json` |
+| 版本 | `0.1.5` | `package.json` |
 | 工具 | 21 | `src/tools/*.tool.ts` |
 | 测试文件 | 51 | `tests/*.test.ts` |
 | 套件 | 27 | `npm test` |

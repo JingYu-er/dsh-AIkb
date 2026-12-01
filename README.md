@@ -47,8 +47,8 @@ the vault is modified; `.obsidian/` is never touched.
 
 ## Note workspace
 
-The panel opens from the left rail — the same column as 短片工坊 / 界面图鉴 /
-自动化任务 — not from the conversation tab strip. Its **笔记** tab is a small
+The panel opens as a conversation tab in the top tab strip (`conversation.view`
+slot), next to the other Views. Its **笔记** tab is a small
 Obsidian-style workspace, not a split editor. The left tree collapses by folder
 with an amber selection. The note opens as a single
 live view: the whole note is rendered, and clicking a block turns only that block into
@@ -98,6 +98,7 @@ immediate save.
 
 | dsh-AIkb | Verified DSH |
 | --- | --- |
+| 0.1.5 | 0.2.2-rc.1 |
 | 0.1.4 | 0.2.2-rc.1 |
 | 0.1.3 | 0.2.2-rc.1 |
 | 0.1.2 | 0.2.2-rc.1 |

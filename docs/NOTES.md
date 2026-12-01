@@ -14,6 +14,110 @@ is fixed; this file stays about design decisions and measurements.
 
 ---
 
+## 2026-12-01 — 发消息要发完整 message：role 是日志字段，不是渲染字段
+
+宿主 `user/message` 事件的数据就是消息本身（`{ role, content, source, id }`），校验器启动时逐条检查 `data.role` 是否等于 `user`，不合规直接拒绝整个会话（`stored session … failed validation`）。插件的 `ChatMessage` 因此不能只写 `content` + `source`：少了 `role`，实时回合看着没事，一旦「停止生成」重写 surface 记录，缺字段的版本就落盘，下次启动历史全打不开。
+
+同一条也解释了为什么 `source.kind` 必须显式写 `'user'`：它不是渲染开关，而是日志字段的一部分。两处都对齐宿主 `createUserMessage` 的产物即可。
+
+## 2026-12-01 — 会话日志不是转录：右栏自己折思考，也自己挡住宿主的注入
+
+**Problem.** With the send path finally working, the column showed the *log*, and the log is not what
+the transcript draws. Two symptoms, one cause: the host's own injections (session reminders, the
+batching rules, the clock) are logged as `user/message` and appeared as bubbles the reader "had typed";
+and an assistant turn — thinking, tool calls, then prose — arrived as one flat block of text, so a
+single turn filled the whole column with reasoning.
+
+**Why the injections looked human.** The transcript classifies an input message by
+`source.kind` (`temp/asar/chat.js:11964`: only `"user"` becomes a bubble, everything else is folded
+into a context row). Our projection took **every** `user/message`. Measured kinds in this session's
+own log: `runtime-context`, `dsh-ops:batching-guidance`, `time-context`.
+
+**Why a turn is not one string.** An assistant message's content is a list of blocks —
+`text`, `reasoning` (`.text`), `tool-call` (`.name`/`.arguments`) — and the transcript folds the
+first two away under 「思考」/「已调用工具」. Concatenating them lost the seam, which is why the column
+could only print a wall of thinking.
+
+**Decision.** `projectEvents` keeps the seam: a message gains `parts: { kind: 'text' | 'reasoning' | 'tool',
+text, name? }[]` (reasoning clipped to 2000 chars, tool arguments to 500), `text` stays the joined prose
+so old callers and the empty-message check keep working. An input message is dropped when it carries a
+`source.kind` other than `user`; a message with **no** source is kept, because the host wrote those
+before it started tagging sources and the tail tests depend on them. On the page, `DockFold` renders each
+reasoning/tool part as one closed line (▸ 思考 · <first line> / ▸ 工具调用 · <name>) that opens to the body
+with a left rule; text parts stay plain prose.
+
+**Reproduce.** `GET /api/v1/aikb/chat/events?sessionId=…` now returns no `<system-reminder>` entries and
+an assistant message carries `parts`; `tests/chat-api.test.ts` covers the injection filter, the
+three-part turn and a reasoning-only turn, `tests/ui.test.ts` covers the fold.
+
+## 2026-12-01 — 一个草稿，两个入口：右栏输入框写的是宿主的 composer
+
+**Problem.** The column sent messages, but they could not be typed in one place and seen in another:
+text typed in the vault column stayed there, Enter did not send, and the message the column did send
+never appeared in the conversation transcript.
+
+**Why the message never appeared.** The host classifies an input message by `source.kind`
+(`temp/asar/chat.js`, input-message handling): `kind: 'user'` becomes a `user` transcript entry, every
+other kind is projected as a **context row**. The plugin sent `{ kind: 'dsh-aikb-chat', form: 'message' }`,
+so the turn ran and the log kept the text, but the transcript drew nothing — the send looked lost while
+it had in fact happened. `dsh-better-sidebar` (lib/index.js:7475) does the same thing correctly with
+`source: { kind: 'user' }`.
+
+**Why the draft could not be a second box.** The conversation's composer is a Lexical contenteditable
+owned by the host input service, and this view hides it (`seat.style.display = 'none'`). A second
+textarea can therefore only ever hold a *copy* of the draft, and any DOM-typing approach fails because
+the element is not rendered. The service is the channel: `ctx.get('conversation').input.for(ctx.get('sessions').scope(id))`
+gives `input.state.getSnapshot()` → `{ draft, draftRev }` and `input.insertText(text, span)` replaces a
+range; the whole draft is `{ start: 0, end: snapshot.draft.length, draftRev }`. The same pattern is used
+by `dsh-gufa-code` (src/client/58-insert-ref.js) to insert a reference into the composer.
+
+**Decision.** The column's textarea is a mirror of the host draft, not an owner: on mount it adopts a
+non-empty host draft, on every keystroke it writes the whole draft through `insertText`, and it only
+overwrites a draft it wrote itself — a draft typed in the conversation tab is left alone until that
+person sends or clears it. Sending clears both through the same service, then pulls the log.
+Enter sends (`Shift+Enter` newlines) because a single box that mirrors the host should behave like the
+host; `event.isComposing` and `keyCode === 229` are excluded so an IME candidate is not submitted.
+
+**Style.** The column reuses the page's own tokens (`TOK`, `DOCK_*`) and drops the filled accent button
+and the panel-card background, so it reads as part of the knowledge page rather than a bolted-on chat.
+
+**Verification.** 443/443 → new assertions in `tests/ui.test.ts` (mirror hook, `insertText` span,
+IME guard, `data-dsh-aikb-dock-input`, `clientCtx = ctx`, and `source: { kind: 'user' }` in the host).
+
+## 2026-12-01 — 对话在右栏，知识库页不自带输入框
+
+**Problem.** The first attempt claimed the chain slot `conversation.composer` while the 知识库 view was mounted. Slot entries live as long as their owner, and the composer chain is owned by the conversation, not by the view: the claim leaked onto the plain chat page, so returning to 对话 showed no input box at all.
+
+**Why the claim cannot be salvaged.** `conversation.composer` is a chain slot with a per-session owner; an entry can only replace its own placeholder and cannot take the composer away from one view while leaving it for another. Re-implementing `InputBar` needs the inject face (`keyboard`, `stop`, `retry`, `registerFileIntake`), so the knowledge page cannot own the host input.
+
+**Change (final).** The page carries no text field of its own, and the host's bar is **hidden rather than taken**: it is drawn under every view of a conversation (one bar per conversation, conversation.js:20592), so hiding is the only mechanism that stays inside this view. The page walks up from its own node — `closest('[data-conversation-content]')` → `querySelector('[data-composer-seat]')` → `seat.style.display = 'none'`, restored on unmount. No `:has()` support, no stylesheet that has to survive the host's CSP, no assumption about attribute names, and the lookup starts at this page so no other view's bar can be found.
+
+**Why the chat is a column of this view and not a host pane.** The conversation sits in a 360px column the view renders itself (`KbChatDock`), and it is the *same* conversation: a host pane cannot be used for this. `conversation.view` receives `{inspectCall, viewRequest, openView, completeViewRequest}` and **no session id** (conversation.js:20705-20712), while a `sidebar.right.pane.tab` body receives only `{entryKey, hookContext}` (SidebarRight.tsx:220) — no session, no `SessionProvider`, no `sidebar.chat.conversation` slot to render. So a pane opened from a view can neither be told which conversation it belongs to nor draw the host's transcript, which is why the earlier `openResource` + `dshaikbchat` tab design never showed a single message. The column therefore carries its own data path: it finds the session from the tree it was mounted into (`closest('[data-conversation-session]')`, conversation.js:20603), polls `GET /api/v1/aikb/chat/events?sessionId=…` every 1200ms (the host half reads `ctx.sessions.get(id).snapshotEvents()` — the live log the conversation page itself renders), and sends through `POST /api/v1/aikb/chat/send` → `agent.followup(...)`, the same path the composer takes. Reading notes and asking about them is one screen, and both sides show one history rather than two. A failed poll keeps the messages already on screen and shows the error; it never blanks the column, and a turn still running appears on the next tick instead of holding a stream open. A host half that cannot reach the log answers 503 `kb.chat.unbound` rather than an empty history, because an empty column and an unreachable one look the same to the reader.
+
+**Why a miss names the missing half.** The host half reads its registries as a cordis plugin does — `ctx.get('sessions')` / `ctx.get('agents')`, with the plain property as a fallback — because a service captured once through `inject` is only as good as the context it was captured from: the child handed back by `inject(['webServer'])` has no `inject` of its own, so binding `sessions` there silently did nothing, and reading `agents` as a property never found it. Both lookups therefore go through `serviceOf`, which is bound once from the root context (the one that certainly injects) and again from the webServer child, and each session id is tried bare and with the host's `session-` prefix. A real miss returns `ChatApiMiss` with its own reason, which the route writes into the 503 verbatim: "no agents service" and "no mounted agent for <id>" send the reader to different places, and one sentence for both sent them to the wrong one. The column also pulls the log again the moment a send clears the input (the turn commits after the ack), and appends the session id to a refused send.
+
+**Registration.** `inject` is exactly `['slots']`, and the plugin registers exactly one host slot name — itself. Two rounds of "the View strip has no 知识库" traced back to claiming another one: `conversation.composer.bar` (rendered under *every* view, so blanking it also blanked the conversation page) and then the `conversation.content` factory (registering `registerFactory` under that name takes ownership from ui-conversation — that entry stops activating and every view in the strip goes with it). A slot name belongs to exactly one parent entry; a plugin that already owns a view cannot also own the factory that view lives in. The source is asserted to contain no `registerFactory(`, no `inject('conversation.content'`, no `renderFactorySlot(`, no `conversation.composer.bar`, no `sidebarRight`, and no `sidebar.right.pane.tab`.
+
+**Height chain.** The view's root is a **single element whose height is pinned from the host's visible box**, with `minHeight: 260` used only until that number is known: an earlier version nested one `flex: '1 1 0'` wrapper too many, the height chain broke, and a zero-height page is indistinguishable from a page that never mounted.
+
+**Why pinned and not `height: 100%`.** A percentage resolves against the parent's height, and the host slot above a view is content-sized, so `100%` evaluates to `auto`: the page grew instead of the column scrolling, and the document scrolled the whole view — the column's own scrollbar never appeared and the note under the pointer moved away with it. `useShellHeight` therefore finds the element that actually scrolls (nearest ancestor whose computed `overflow-y` is `auto`/`scroll`, else the document), pins the view to its visible height, sets that element to `overflow: hidden` while the view is mounted, and follows resizes with a `ResizeObserver`. `KbChatDock` is `height: 100%` with its log `overflow-y: auto; overscroll-behavior: contain`, so the wheel and the scrollbar both stay inside the 360px column.
+
+**Verification.** `npm test` passes 443/443 (27 suites), including the panel contract in `tests/ui.test.ts` and the `GET /events` contract in `tests/chat-api.test.ts`; `npm run typecheck` is clean. See development-notes 2026-12-01 for the post-mortems.
+
+---
+
+## 2026-11-30 — knowledge panel moves to the conversation tab strip
+
+**Problem.** The KB panel was registered as a left-rail panel (`main` + `sidebar.panellist`), which forced a separate column and kept it out of the session's View strip. The panel is a reading workspace, so it belongs next to the conversation Views.
+
+**Changes.** `client/kb-panel.js` now registers only `conversation.view` (`id: dsh-aikb`, `order: 40`, `label: 知识库`) with the existing `KbSurface`; the `main` and `sidebar.panellist` registrations and the unused `KbIcon` are removed. The settings page stays on `settings.section`.
+
+**Follow-up.** The 草稿 / 入链 / 矛盾 tabs no longer show the shared file tree. Their own left rail takes that column: the draft list, the review queue, and (for 入链) the note pane pinned to 288px with the candidate pane filling the rest. 入链 follows the note open in 笔记; an inbox note shows the existing "formal notes only" hint.
+
+**Fit.** The view root fills the conversation view area with `flex: 1 1 0`, `min-height: 0`, `overflow: hidden`, and a block-level iframe with `min-height: 0`. A content-sized basis (`height: 100%` or `flex: auto`) let the iframe's intrinsic height set the view area's content height, which pushed the conversation scroll body past the window and produced a right-edge scrollbar. The content panes (`#preview`, `#pside`, `#ptext`, `#dview`, `#qrows`) also hide their scrollbar while keeping wheel/trackpad scrolling, so the bar no longer cuts into the reading column.
+
+**Verification.** `npm test` passes 432/432 tests (27 suites); `tests/ui.test.ts` asserts the `conversation.view` metadata, the host-fit styles, and renders the panel. README and `docs/SETTINGS.md` now point at the top tab strip.
+
 ## 2026-11-16 — contradiction review queues (`kb_review`)
 
 **Problem.** Link search already told us which notes are *about* the same thing, but nothing caught

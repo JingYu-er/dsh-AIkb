@@ -12,6 +12,7 @@ import { ensurePythonEnv } from './adapters/pdf/python-env.js';
 import type { PythonEnvReport } from './adapters/pdf/python-env.js';
 import { configFilePath, configMtime, loadConfig, resolveVaultPath, toolchainPaths, vaultGate } from './application/config-store.js';
 import type { KbConfig, KbConfigOverrides } from './application/config-store.js';
+import { handleChatApi, type ChatApiDeps } from './application/chat-api.js';
 import { handleSettingsApi, SETTINGS_ROUTE_PREFIX, type SettingsApiDeps } from './application/settings-api.js';
 import { cacheUntilOk } from './application/provision-cache.js';
 import { registerTool } from './tools/definition.js';
@@ -416,6 +417,137 @@ export function apply(ctx: PluginContext, config: KbPluginConfig = {}): void {
       writeHead: (status: number, headers: Record<string, string>) => void;
       end: (body: string) => void;
     };
+    /**
+     * The page's own chat input sends here. The live agent for a session is the only prompt path a
+     * plugin can reach; a session without a mounted agent answers "unavailable" and the page keeps
+     * the words instead of dropping them.
+     *
+     * The payload is the whole stored message, role included: the host validates `data.role` when it
+     * reopens the session, and a record without one makes the log unreadable (not just unsent).
+     */
+    type ChatMessage = {
+      role: 'user';
+      content: { type: 'text'; text: string }[];
+      source: { kind: string; form?: string };
+    };
+    type HostRegistry = { get?: (id: string) => unknown };
+    /**
+     * Host registries, resolved the way a cordis plugin resolves them.
+     *
+     * A service captured once through `inject` is only as good as the context it was captured from:
+     * when that child had no `inject` of its own the capture silently never happened, and both
+     * routes then answered "not open in this window" for a conversation that was open. Every lookup
+     * goes through here instead, tries `get(name)` and the plain property, and keeps whatever it
+     * finds; a real miss comes back with its own reason so the column can name the missing half.
+     */
+    const services: Record<string, HostRegistry | undefined> = {};
+    let hostCtx: unknown = ctx;
+    const rememberServices = (target: unknown): void => {
+      if (target === undefined || target === null) return;
+      const bag = target as { get?: (name: string) => unknown } & Record<string, unknown>;
+      for (const name of ['sessions', 'agents'] as const) {
+        if (typeof bag.get === 'function') {
+          try {
+            const found = bag.get(name);
+            if (found !== undefined && found !== null) services[name] = found as HostRegistry;
+          } catch {
+            // A context that cannot resolve services keeps the previous binding.
+          }
+        }
+        try {
+          const direct = bag[name];
+          if (direct !== undefined && direct !== null) services[name] = direct as HostRegistry;
+        } catch {
+          // Same: the property may throw before the service exists.
+        }
+      }
+    };
+    const serviceOf = (name: 'sessions' | 'agents'): HostRegistry | undefined => {
+      if (services[name] !== undefined) return services[name];
+      rememberServices(hostCtx);
+      rememberServices(ctx);
+      return services[name];
+    };
+    const bindServices = (target: unknown): void => {
+      hostCtx = target;
+      rememberServices(target);
+      const node = target as { inject?: (names: string[], callback: (child: unknown) => void) => void };
+      if (typeof node.inject !== 'function') return;
+      try {
+        node.inject(['sessions', 'agents'], (child) => rememberServices(child));
+      } catch {
+        // The chat column reports which half is missing; it never fails the whole plugin.
+      }
+    };
+    /**
+     * The same window writes session ids both bare and with a `session-` prefix, so both spellings
+     * are tried. The id read from the DOM is the authority and goes first.
+     */
+    const idCandidates = (sessionId: string): string[] => [
+      sessionId,
+      sessionId.startsWith('session-') ? sessionId.slice('session-'.length) : 'session-' + sessionId,
+    ];
+    const chatDeps: ChatApiDeps = {
+      eventsFor: (sessionId) => {
+        const sessions = serviceOf('sessions');
+        if (sessions === undefined) {
+          logBoot(bootRoot, 'chat-miss', 'no sessions service for ' + sessionId);
+          return { miss: 'This build cannot reach the host session registry (no sessions service): restart DSH so the new host half loads.' };
+        }
+        for (const id of idCandidates(sessionId)) {
+          try {
+            const live = sessions.get?.(id);
+            const log = live as { snapshotEvents?: () => unknown[] } | undefined;
+            if (log === undefined || log === null) continue;
+            if (typeof log.snapshotEvents !== 'function') {
+              return { miss: 'The live session ' + id + ' exposes no event log: restart DSH so the new host half loads.' };
+            }
+            return log.snapshotEvents();
+          } catch {
+            // Try the other spelling before giving up on this id.
+          }
+        }
+        logBoot(bootRoot, 'chat-miss', 'no live session for ' + sessionId);
+        return { miss: 'No live conversation matches ' + sessionId + ' in this window: open it once, then send again.' };
+      },
+      promptFor: (sessionId) => {
+        const agents = serviceOf('agents');
+        if (agents === undefined) {
+          logBoot(bootRoot, 'chat-miss', 'no agents service for ' + sessionId);
+          return { miss: 'This build cannot reach the host agent registry (no agents service): restart DSH so the new host half loads.' };
+        }
+        for (const id of idCandidates(sessionId)) {
+          let found: { followup?: (input: ChatMessage) => void } | undefined;
+          try {
+            found = agents.get?.(id) as typeof found;
+          } catch {
+            found = undefined;
+          }
+          if (found === undefined || found === null) continue;
+          const followup = found.followup;
+          if (typeof followup !== 'function') continue;
+          const send = followup.bind(found);
+          return {
+            send: async (text: string) => {
+              try {
+                // `kind: 'user'` is what makes the host draw a user bubble: every other source kind is projected
+                // as a context row instead, which is how this message reached the log without showing up in the
+                // transcript (temp/asar/chat.js input-message classification).
+                // A complete message, role included: the store validates data.role on the next load and
+                // refuses the whole session when it is missing (that is how one sent word made this
+                // conversation unreadable after a restart).
+                send({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } });
+                return { ok: true };
+              } catch (error) {
+                return { ok: false, error: error instanceof Error ? error.message : String(error) };
+              }
+            },
+          };
+        }
+        logBoot(bootRoot, 'chat-miss', 'no mounted agent for ' + sessionId);
+        return { miss: 'No mounted agent for ' + sessionId + ' in this window: open that conversation once, then send again.' };
+      },
+    };
     const readBody = async (req: HostRequest): Promise<{ text: string; tooLarge: boolean }> => {
       const chunks: Uint8Array[] = [];
       let size = 0;
@@ -446,7 +578,9 @@ export function apply(ctx: PluginContext, config: KbPluginConfig = {}): void {
       }
       const result = tooLarge
         ? { status: 413, body: { ok: false, error: { code: 'kb.api.too-large', message: 'The request body exceeds 1 MiB.' } } }
-        : await handleSettingsApi({ method: req.method ?? 'GET', pathname, search, body }, settingsDeps);
+        : pathname.startsWith('/chat/')
+          ? await handleChatApi({ method: req.method ?? 'GET', pathname: pathname.slice('/chat'.length), query: search }, body, chatDeps)
+          : await handleSettingsApi({ method: req.method ?? 'GET', pathname, search, body }, settingsDeps);
       res.writeHead(result.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       res.end(JSON.stringify(result.body));
     };
@@ -456,10 +590,14 @@ export function apply(ctx: PluginContext, config: KbPluginConfig = {}): void {
     };
     const options = { kind: 'prefix', path: SETTINGS_ROUTE_PREFIX, handler };
     const install = (target: typeof anyCtx): void => {
+      bindServices(target);
       if (target.webServer === undefined) return;
       target.webServer.register(options);
       logBoot(bootRoot, 'settings-api', 'registered ' + SETTINGS_ROUTE_PREFIX);
     };
+    // The root context is the one that certainly has `inject`; binding here is what makes the
+    // registries reachable even when the webServer child cannot inject anything itself.
+    bindServices(anyCtx);
     if (typeof anyCtx.inject === 'function') {
       anyCtx.inject(['webServer'], (child) => {
         install(child as typeof anyCtx);
